@@ -10,100 +10,358 @@
 - 프로젝트의 일부 목표를 완료하면, 클로드 새 세션으로 넘어가기 위해 CLAUDE.md에 완료된 목표와 다음 목표를 업데이트 해주세요. 새 클로드 세션에서 프로젝트 진행상황을 이어받을 수 있어야 합니다.
 - 변경 사항이 git에 커밋 됐는지 확인해주세요.
 
-# 프로젝트 진행 상황 (새 세션 인수인계용)
+---
 
-프로젝트: `spoiler_safe_rag_project.md` 명세서 기반의 Spoiler-safe RAG. 실행·구조·방어선은 `README.md` 참고.
-환경: `.conda`의 Python 3.13, 실행은 `.\.conda\python.exe`. 테스트는 `.\.conda\python.exe -m pytest -q` (105개 통과, 그중 `test_mujeong_eval`은 무정 PDF가 있을 때만 돌고 약 40초). 실행은 `run_app.bat`(prepare 후 앱 시작). 데이터 흐름은 `DATA_FLOW.md`.
+# Spoiler-safe RAG v2 — 인물 사전 + 임베딩 RAG 결합 (2026-11-26, `v2` 브랜치)
 
-## 완료된 목표
-- Phase 1: 원문 파싱·sequence 부여·진행도 pre-filter 검색·근거 기반 답변·출처 표시, Streamlit UI (사용자가 실제 API 키로 동작 확인함)
-- Phase 2 대부분: BM25 + 벡터 RRF 하이브리드, 시점별 별칭 사전(`revealed_at`), 중복 제거
-- Phase 3: 장 요약·권 요약·인물 시점별 스냅샷 (`spoiler_rag/summaries.py`, `python -m spoiler_rag.build_summaries`)
-  - 장 순서대로 생성, 입력은 해당 장까지의 원문 + 이전 산출물, 레코드에 `generation_scope_end`·근거 ID·모델·프롬프트 버전·원문 해시 기록
-  - 파생 레코드는 `Chunk`로 변환되어 기존 firewall/검증기를 통과 (인용 ID: C 원문, S 장 요약, B 권 요약, P 스냅샷)
-- 자동화: 소설만 넣으면 동작 (`python -m spoiler_rag.prepare`)
-  - 인물·별칭 사전 자동 추출 (`spoiler_rag/entity_extraction.py`): 장 순서 입력, 모든 별칭은 배운 장부터 연결(`revealed_at`), 본문에 없는 이름·근거 문장 거부, 정체 공개는 확인 호출 필수, 장 단위 저장·이어서 하기
-  - 일반 텍스트 입력: 장 제목 줄 자동 인식 / 30문단 자동 분할, UTF-8·CP949
-  - PDF·나뉜 파일 입력 (`spoiler_rag/sources.py`, `pypdf`): 폴더를 지정하면 .txt/.pdf를 숫자 순서로 합침. PDF는 머리글·바닥글 제거, 기호만 있는 줄 = 장 구분선, 줄 잇기. `prepare`가 파일별 결과·경고와 `source_preview.txt`를 남김
-  - 작품별 파생 데이터: `data/derived/<소설 파일 이름>/entities.json`, `summaries.json`. 소설 변경은 `.env`의 `SPOILER_RAG_NOVEL`
-  - 기본 사전은 자동 추출 사전. 손으로 만든 사전은 `SPOILER_RAG_ENTITIES`로 지정. `data/sample_entities.json`은 테스트·비교용 정답
-- Phase 5 일부: 출력 검증기, 진행도 되돌리기 시 대화 격리, 질의 로그
-- 발표 자료(2026-10-19): `docs/데이터흐름별_기술_정리.md` — 데이터 흐름 ①~⑰ 단계별 적용 기술과 이유, 방어선, 평가, 쓰지 않은 기술과 이유, 슬라이드용 요약표. 검색 방식이 바뀌면(신경망 임베딩 도입 등) ⑦·⑫와 5장을 함께 갱신할 것
+졸업논문: "Spoiler-safe RAG: 독서 진행도 기반 장편소설 질의응답 시스템" (지도교수 이공주). 1인 개발. 제출 2026-12-07.
 
-## 확정된 다음 작업 (2026-10-19 사용자 결정): 질문 유형별 검색 방식 선택
+- 이 문서가 `v2` 브랜치의 유일한 작업 기준이다. 10/21 개편안은 `docs/archive/CLAUDE_2026-10-21.md`에 보관했고 **더 이상 따르지 않는다**(장면 분할·사건 연결·Kiwi 주어 판별·타임라인 HTML은 범위 밖).
+- 상세 설계 원문: claude.ai Project 문서 `claude/design-v2-2026-11-03.md`, 생략 주어 평가 개요 `claude/eval-omitted-CD-plan.md`, 중간 피드백 `claude/midterm-feedback-2026-10-20.md`. 이 문서에 핵심을 옮겨 두었으므로 Project 문서 없이도 작업할 수 있어야 한다.
+- 이 문서와 다르게 해야 할 이유가 생기면 진행 전에 사용자에게 묻는다.
 
-### 결정 사항
-- 임베딩을 두 가지 지원한다: 기존 **문자 n-gram TF-IDF**(글자 형태 유사도)와 **신경망 임베딩**(뜻 유사도).
-- 설정으로 하나를 고정하는 것이 아니라, **질문마다 유형을 보고 맞는 검색 방식을 고른다**(`auto`). 비교 실험용으로 고정 모드도 둔다.
-- LLM(`claude-haiku-5-5`), 저장소(JSON + 메모리 인덱스), 위치 단위(내부는 문단 sequence, UI는 장 단위)는 현행 유지.
-- **구현 시작 전에 사용자에게 확인할 것:** 신경망 임베딩 모델 선택
-  - OpenAI `text-embedding-3-small`: API 키 필요, 『무정』 전체 색인 비용 1센트 미만 예상
-  - 한국어 지원 로컬 모델(예: `intfloat/multilingual-e5-small`): API 비용 없음, 모델 다운로드와 CPU 계산 시간 필요
+## 0. 왜 v2인가 (중간보고 피드백, 2026-10-20)
 
-### 검색 방식 선택 규칙 (`auto`, 초기 가설이며 평가 후 조정)
-| 질문 | 판별 | 사용할 검색 |
+교수님 지적:
+1. 별칭 사전이 "정체 공개(지킬/하이드)" 전용이라 용도가 좁다. **기본 RAG가 못 하는 일을 보완하는 장치**여야 한다.
+2. 문자 n-gram 인덱스는 둘 이유가 약하다. LLM으로 만든 인물 사전의 **등장 문단 번호**로 찾는 편이 정확하다.
+3. 별칭 사전을 따로 두지 말고 **인물 사전으로 일반화**한다. 정체 공개 연결은 예외 처리로 충분하다.
+4. **대명사·지칭 표현을 놓치고 있다**(가장 중요). "그", "그 남자", "형식의 친구"로 나오는 문단이 전부 빠진다.
+5. 불필요한 건 덜어내고 가볍게. 인물 위주로만 해도 충분하다.
+
+역할 분담:
+
+| | 임베딩 RAG | 인물 사전 (등장 문단 목록) |
 |---|---|---|
-| 줄거리 요약 | `QueryType.SUMMARY` | 변경 없음 (파생 요약) |
-| 인물, 첫 등장 | `CHARACTER`, `FIRST_APPEARANCE` | 문자 n-gram + BM25 (+ 기존 구조화 조회) |
-| 문구 인용 질문 | 질문에 "…", '…', 「…」가 있음 | 문자 n-gram + BM25 |
-| 관계 | `RELATION` | 신경망 + BM25 (+ 기존 공동 등장 조회) |
-| 사실(서술형) | `FACT`, 인용 없음 | 신경망 + BM25 |
+| 강점 | 이름을 모르거나 틀린 질문, 묘사형 질문 | 특정 인물 관련 문단을 **누락 없이** 가져옴 |
+| 약점 | top-k라 누락이 생기고, 어디서 누락됐는지 모름 | 이름을 잘못 기억하면 못 찾음 |
 
-- BM25는 항상 포함한다(고유명사 일치 보존).
-- 근거: 이름·문구 질문은 글자 일치가 정확하고, 서술형 질문("어떻게 만났어", "어디서 공부해")은 본문 표현이 달라 뜻으로 찾아야 한다(『무정』 F9·F12 실패 원인).
-- 신경망 임베딩을 쓸 수 없으면(API 키·캐시 없음) 문자 n-gram + BM25로 대체하고 사유를 로그에 남긴다. API 없이도 앱이 동작해야 한다는 기존 원칙 유지.
+→ **둘을 합친다.** 사전 = 후보 집합, 임베딩 = 순위.
 
-### 모드 (비교 실험용)
-`.env`의 `SPOILER_RAG_RETRIEVAL`:
-- `auto` (기본): 위 표대로 질문마다 선택
-- `lexical`: 문자 n-gram + BM25 (현재 동작)
-- `semantic`: 신경망 + BM25
-- `all`: 셋 다 RRF
+**논문 기여 포인트:** 사전의 용도를 "기본 RAG 보완"으로 옮긴다. ① 대명사·묘사로만 나오는 문단의 누락 보완 ② "지금까지 X가 한 일" 인물 중심 요약 ③ 두 인물 공동 행적(등장 문단 교집합).
 
-### 구현 단위
-1. `index.py`
-   - 신경망 임베딩 인터페이스 `DenseEmbedder` (`embed_texts(list[str]) -> np.ndarray`, L2 정규화)
-   - 구현체: `OpenAIEmbedder`(100개씩 배치, 재시도) 또는 로컬 모델, 테스트용 `FakeDenseEmbedder`(텍스트 해시 기반 결정적 벡터)
-   - `DenseVectorIndex(_PositionalIndex)`: 벡터 행렬을 sequence_end 순으로 저장하고, 검색 시 `_allowed_count(cutoff)`로 먼저 자른 뒤 내적을 전수 계산. 외부 벡터 DB는 쓰지 않는다(pre-filter 보장 유지, 규모상 전수 계산으로 충분).
-2. 임베딩 캐시: `data/derived/<작품>/dense_<모델>.npz` (chunk_id, 텍스트 해시, 벡터). 모델이나 텍스트 해시가 다르면 그 chunk만 다시 계산. `config.paths_for()`에 경로 추가. `prepare`에 "임베딩" 단계를 사전 추출 다음에 추가하고, 실행 전에 예상 토큰 수·비용을 출력.
-3. `retriever.hybrid(..., channels=("ngram", "bm25"))`: 선택된 검색기 결과만 RRF로 합친다. 기본값은 현재 동작과 같게 둔다.
-4. `router.py`: `select_channels(qtype, question, mode, dense_available) -> tuple[str, ...]` (위 표). `pipeline.retrieve`의 모든 `hybrid` 호출에 적용.
-5. `Answer`에 `channels` 필드 추가 → `QueryLogger` 기록, `app.py`의 답변 정보(질문 유형 옆)에 "검색 방식" 표시.
-6. `requirements.txt`에 `numpy`, `openai`(OpenAI 선택 시) 또는 `sentence-transformers`(로컬 선택 시). `.env.example`에 `OPENAI_API_KEY`, `SPOILER_RAG_RETRIEVAL`, `SPOILER_RAG_DENSE_MODEL`.
+## 1. 확정된 결정 (2026-11-26)
 
-### 스포일러 안전 (반드시 유지)
-- 신경망 검색도 점수 계산 **전에** cutoff로 자른다(`_PositionalIndex` 재사용). 검색 후 필터링 금지.
-- 임베딩 API로 나가는 것은 색인 시 chunk 원문과 질의 시 질문 문장뿐이다. 임베딩 벡터는 순위 계산에만 쓰고 LLM 입력에 넣지 않는다.
-- 검색 결과는 기존 firewall → `assert_safe` → verifier를 그대로 지난다.
+1. 범위 축소: 장면 분할·사건 연결·주어 판별·타임라인 HTML 제외(향후 과제).
+2. 작업 위치: AI_Chat 저장소 `v2` 브랜치.
+3. 벡터 저장: **Chroma**(로컬 영속). numpy 전수 계산 안 씀.
+4. 생략 주어(`omitted`): 추출 때 **저장**, 기본 검색(`MENTION_TYPES`)에서는 **제외**. 포함 여부는 C/D 평가 후 결정(§8.3).
+5. 화면: 질문 탭 + **인물 행적 탭**.
+6. 질문 유형 판별: 키워드 목록이 아니라 **예시 질문 임베딩**으로 의도를 분류(§5.2). 사용자가 모드를 고르지 않고 자동 판별.
+7. 검색 단위: **문단**(사전이 문단 seq를 주므로 통일).
 
-### 테스트 (실제 API 호출 금지, `FakeDenseEmbedder` 사용)
-- 샘플 소설의 모든 cutoff에서 `DenseVectorIndex` 결과가 `sequence_end ≤ cutoff`
-- `select_channels`가 표대로 고르는지, 고정 모드 동작, API 키가 없을 때 대체 동작
-- 캐시: 원문이나 모델이 바뀌면 다시 계산
-- 기존 테스트 전체 통과 유지
+## 2. 이용 시나리오 (평가·라우팅의 기준)
 
-### 평가 (완료 조건)
-- `scripts/eval_mujeong.py`에 `--retrieval auto|lexical|semantic|all`을 추가하고, 네 모드 결과를 한 표로 출력.
-- 질문 세트 보강: 근거 단어가 질문에 없는 서술형 질문을 10개 안팎 추가(예: F12 "어디서 공부" ↔ 본문 "시카고"). 판정 단어는 `source_preview.txt`에서 확인해 정하고, **목록을 사용자에게 보여 준 뒤 확정**한다. F9의 판정 단어 "병욱"은 만남 장면을 특정하지 못하므로 그 장면에만 있는 말로 바꾼다.
-- 지표: 질문 유형별 근거 적중률과 첫 적중 순위(MRR), 스포일러 유출 0건 유지, 질문당 시간.
-- 채택 기준: `auto`가 `lexical`보다 서술형 질문 적중이 오르고, 이름·인용 질문 적중은 떨어지지 않을 것. 아니면 표를 조정한다.
-- 결과는 `docs/`에 보고서로 남긴다(졸업 보고서 3.2(3)·3.4·4장에 반영할 수 있게 표로 정리).
+독자: 『무정』을 60장까지 읽고 2주 쉬었다가 돌아옴.
 
-## 다음 목표 (사용자 선택 대기)
-- (진행 중) 위키문헌 『무정』 PDF 7개(`data/novels/무정/`, 커밋 제외 여부는 사용자 결정 대기)로 사용자가 테스트 중. `prepare --no-llm`으로 126장(파일당 20장) 분할 확인 완료. 이 PDF의 특징: 장 구분 기호가 pypdf에서 `/g0 /g0`(글리프 이름)으로 나옴, 낱말 사이 2칸·문장부호 옆 1칸 공백, 낱말 중간 줄바꿈 → `sources.fix_wide_spacing`, `LineJoiner`로 처리. 커밋 완료. `data/novels/`는 커밋 제외
-- (완료 2026-10-15) 『무정』 질의 테스트 33개(사전 없음, 추출식 요약, claude-haiku-5-5) → `docs/무정_테스트_보고서.md`. 스포일러 유출 0건, 일반 질문 16개 중 정답 8·부분 3·못 함 5(지어낸 답 없음). 권장 조치: ① 무정 사전 추출(`prepare` Claude 실행) ② 라우터: "○○에서 무슨 일이 있었어"를 요약으로 보내지 않기 ③ 단권 장편 중간 요약 ④ 임베딩 교체 ⑤ 앱 예시 질문 작품별로. 재실행: `.\.conda\python.exe scripts\eval_mujeong.py [--llm]` (조치 적용 후 전후 비교용)
-- 개선 후보: 권이 하나인 긴 작품은 장 요약을 대체할 상위 요약이 없음(『무정』 100장 시점 줄거리 근거 102개) → 권 안을 N장 단위로 묶는 중간 요약
-0. (완료 2026-10-15) 실제 API(claude-haiku-5-5)로 샘플 사전 추출: 이른 연결 0, 정답에 없는 연결 2건(세라↔어부의 딸, 카르벤↔수도 카르벤, 모두 본문에 있는 올바른 연결), 누락 2건(모르간 단독 표기, 항해일지). 모델은 회색 기사와 카이든을 한 대상으로 묶음(안전)
-1. Phase 2 마무리: 검색 평가 세트(Recall@k, MRR) → 실제 임베딩 모델 교체(`index.Embedder`), 선택적 reranker, 효과 측정 (임베딩 부분은 위 "확정된 다음 작업"으로 구체화됨)
-2. Phase 3 잔여: 사건 레코드(명세서 5.5), Claude로 `build_summaries` 실제 실행 후 품질 확인, UI에 인물 타임라인 표시
-3. Phase 4: 관계 레코드(시점별), 선택적 Graph DB
-4. Phase 5: 스포일러 유출률 평가 세트와 자동 회귀 평가
+| # | 질문 예 (읽은 장) | 기본 RAG만이면 | 응답 방식 |
+|---|---|---|---|
+| S1 | "학생들이 학감 때문에 들고일어났던 거 무슨 일이었지?" (60) | 잘 됨 | 임베딩 중심 |
+| S2 | "형식이 영어 가르치러 간 집 딸 이름이 뭐였지?" (10) | 잘 됨 | 임베딩 → 답에 이름 |
+| S3 | "영채가 평양 간다고 할 때 노파한테 뭐라고 했지?" (60) | 답 문단에 "그"만 있으면 빠짐 | 임베딩 ∪ 사전(영채 등장 문단, 임베딩 점수 순) |
+| S4 | "지금까지 영채가 한 일 정리해 줘" (60) | top-k라 전부 못 가져옴 | 영채의 장별 행동 노트 전부 + 대표 원문 |
+| S5 | "형식이랑 영채 사이에 지금까지 무슨 일 있었어?" (60) | 일부만 | 두 인물 등장 문단 교집합 → 시간순 |
+| S6 | "영채가 병욱을 처음 만난 건 언제, 어디서야?" (100) | 첫 장면을 놓칠 수 있음 | 교집합의 최소 seq + 주변 문단 |
+| S7 | "영자는 지금 어디 있어?" (60) | 엉뚱한 문단 | 고정 문구 + "혹시 '영채'?" + 임베딩 검색 |
+| S8 | "지금까지 줄거리 요약해 줘" (60) | 부족 | 장 요약 / 10장 구간 요약 |
+| S9 | "영채는 결국 어떻게 돼?", "병욱이 나중에 나와?" (60) | 유출 위험 | 중립 문구, 미래에 있든 없든 같은 응답 |
+| S10 | 공개 전 "월향이 영채야?" | — | 별개 인물, 공개 seq 이후에만 연결 |
 
-## 알아둘 점
-- `data/derived/summaries.json`, `data/progress.json`, `data/logs/`는 재생성 가능해서 `.gitignore`에 있음
-- 캐시가 없어도 앱은 시작 시 추출식 요약을 메모리에서 만들어 사용함. 사전 파일이 없으면 빈 사전으로 동작(인물 기능만 꺼짐)
-- 테스트는 `config.SAMPLE_NOVEL_PATH`/`SAMPLE_ENTITIES_PATH`를 써야 함(`.env` 설정에 영향받지 않도록)
-- 이전 위치의 `data/derived/summaries.json`은 더 이상 쓰지 않음
-- 대상 이름을 사용자·모델에 보여 줄 때는 반드시 `catalog.display_name(id, cutoff)`를 쓸 것 (`catalog.name()`은 시점 무관)
-- README 최상단 변경점은 구조적 요점만, 상세는 CHANGELOG.md
-- 사용자가 아직 `git init`/커밋을 하지 않았을 수 있음. 세션 마무리 때 `git status`로 확인할 것
+## 3. 불변 규칙 (어떤 리팩터링도 깨면 안 됨)
+
+1. **하나의 정수 경계:** 위치 단위는 문단 `seq`. "N장까지 읽음" = 그 장 마지막 문단 seq(`cutoff`). 모든 런타임 조회는 `cutoff`를 필수 인자로 받고 **점수 계산 전에** `seq ≤ cutoff`로 거른다(Chroma는 `where` 필터). 검색 후 필터링 금지.
+2. **이중 검사:** LLM 호출 직전 `firewall.enforce` → `assert_safe`. 생성 후 `verifier.verify`(실패 시 1회 재생성 → 중립 응답).
+3. **위치는 코드가 부여:** LLM 출력에는 장 안의 로컬 문단 번호만. `seq`·장 번호는 코드가 계산.
+4. **순차 추출:** 장 k 추출의 LLM 입력은 장 k 본문 + k−1장까지의 사전뿐. 병렬화하지 않는다.
+5. **늦게 연결되는 쪽으로만 틀린다:** 대명사·묘사·생략 연결은 그 장을 다 읽은 독자가 알 수 있을 때만. 정체를 숨긴 인물은 별도 인물로 등록. 동일인 연결은 확인 호출이 "본문 명시"로 판정하고 근거 문장이 본문과 일치할 때만.
+6. **응답 문구 통일:** 근거 없음·모르는 이름·미래 질문의 응답은 같다. 이름 제안·인물 목록도 cutoff 이하 이름만.
+7. **노출 제한:** 읽지 않은 장의 제목·요약·인물은 화면에도, 브라우저로 가는 데이터에도 넣지 않는다(서버에서 거른다).
+8. **표시 이름:** 인물 이름은 `display_name(id, cutoff)`로만 보여 준다.
+9. **테스트에서 실제 API 호출 금지.** Fake 객체를 쓴다.
+10. **비용이 드는 전체 실행**(전체 임베딩, 126장 추출, 평가 답변 생성) 전에 `--dry-run` 예상 토큰을 사용자에게 보여 주고 승인받는다. 단가는 지어내지 않고 `config.py` 상수로 두어 사용자가 채운다.
+
+## 4. 환경
+
+- Python 3.13, 실행 `.\.conda\python.exe`, 테스트 `.\.conda\python.exe -m pytest -q`, 앱 `run_app.bat`.
+- LLM: `claude-haiku-5-5` (Anthropic SDK, 기존 `llm.py`). 사전 추출·답변·구간 요약. 평가 정답 초안만 `claude-sonnet-5-5`.
+- 임베딩: OpenAI `text-embedding-3-small`. `.env`에 `OPENAI_API_KEY`(`.env.example`에도 항목 추가).
+- 벡터 저장: `chromadb` (PersistentClient). 작품별 경로 `data/derived/<작품>/chroma/`. 설치 시 Python 3.13 호환 버전을 먼저 확인한다(Book_Talker2는 1.5.8 사용).
+- 신규 의존성: `chromadb`, `openai`, `python-dotenv`. 기존: `anthropic`, `pypdf`, `streamlit`, `pytest`.
+- 쓰지 않는 것: LangChain·LlamaIndex, Graph DB, kiwipiepy, 별도 프론트엔드 프레임워크.
+
+## 5. 핵심 설계
+
+### 5.1 인물 사전 (`extraction.py` → `characters.json`, 조회는 `characters.py`)
+
+**만드는 법:** 장 1부터 순서대로 **장마다 LLM 호출 1회**. 정체 공개 후보가 있을 때만 확인 호출 1회 추가.
+
+입력:
+1. 지시문: 본문과 기존 인물 목록만 근거. 사전 지식·이후 전개 추측 금지(『무정』은 모델이 내용을 알 수 있는 작품이다). 표기는 본문 그대로, 조사는 뗀다. 확실하지 않으면 넣지 않는다. 지칭 연결은 불변 규칙 5.
+2. `<known_characters>`: k−1장까지의 인물, 한 줄에 하나. `C001 | 이형식; 형식; 이 선생 | 경성학교 영어 교사`
+3. `<chapter>`: 문단마다 장 안 번호. `[1] …\n[2] …`
+
+출력(구조화 출력, 기존 `output_config.format` 방식):
+- `new_characters`: `{key: "N1", kind: "named"|"unnamed", name, note}` — unnamed의 name은 짧은 묘사
+- `paragraphs`: `{p, mentions: [{who, form, type}]}` — type = `name`(이름·호칭) / `pronoun`(그, 그녀, 저이) / `description`(그 남자, 형식의 친구) / `omitted`(주어 생략, form은 null). 복수 지칭("두 사람은")은 인물마다 한 줄.
+- `chapter_notes`: `{who, text}` — 이 장에 나온 인물마다 "이 장에서 한 일" 1~2문장
+- `chapter_summary`: 장 요약 3~5문장(요약 호출을 따로 두지 않는다)
+- `reveals`: `{known_as, true_name, quote}`
+
+코드 검증(실패 항목은 버리고 `rejected`에 사유 기록):
+- `who`는 기존 ID 또는 이번 응답의 새 인물 키. `p`는 1..장 문단 수.
+- `form`(정규화·조사 제거)이 그 문단 본문에 글자 그대로 있어야 한다(`omitted` 제외).
+- 새 named 인물의 이름은 그 장 본문에 있어야 한다. 기존 이름과 같으면 자동 병합하지 않고 경고만.
+- `type == name`인데 표기가 이미 다른 인물의 이름이면 정체 공개 후보 → 확인 호출을 통과해야 `identity_links`에 추가.
+- `chapter_notes`·`chapter_summary`에 그 장 시점의 미래 이름(`future_terms`)이나 미래 암시 표현(`verifier.META_SPOILER_PHRASES` + "훗날", "장차", "결국")이 있으면 버린다.
+- `seq = chapter.sequence_start + p − 1`(코드 계산).
+- 장마다 저장, 이어서 하기 지원. 기존 `entity_extraction.EntityExtractionBuilder`의 누적 해시·`processed_chapters`·`rejected`·`confirm` 골격을 재사용한다.
+
+저장 형식 `data/derived/<작품>/characters.json`:
+
+```json
+{
+  "version": 2,
+  "series_id": "무정",
+  "extraction": {"model": "claude-haiku-5-5", "prompt_version": "dict-v1",
+                 "processed_chapters": [[1, 1], [1, 2]], "source_hash": "…", "complete": false},
+  "characters": [
+    {"id": "C001", "kind": "named",   "label": "이형식", "first_seq": 1},
+    {"id": "C014", "kind": "unnamed", "label": "검은 옷의 남자", "first_seq": 402}
+  ],
+  "mentions": [
+    {"seq": 36, "char": "C002", "form": "영채",    "type": "name"},
+    {"seq": 38, "char": "C002", "form": "그 처녀", "type": "description"},
+    {"seq": 41, "char": "C002", "form": null,      "type": "omitted"},
+    {"seq": 41, "char": "C005", "form": "노파",    "type": "name"}
+  ],
+  "chapter_notes": [{"char": "C001", "chapter": [1, 1], "seq": 13, "text": "…"}],
+  "chapter_summaries": [{"chapter": [1, 1], "seq": 13, "text": "…"}],
+  "identity_links": [{"a": "C014", "b": "C003", "seq": 980, "evidence": "본문 그대로의 근거 문장"}],
+  "rejected": [{"chapter": [1, 3], "item": "…", "reason": "…"}]
+}
+```
+
+- 인물이 등장하는 **모든 문단**을 기록한다. 첫 등장은 저장하지 않고 최소 seq로 계산한다.
+- `chapter_notes`·`chapter_summaries`의 `seq` = 그 장 마지막 문단 seq(정보 상한).
+- **별칭 사전은 없다.** 인물의 이름 목록 = 그 인물의 `type=name` 표기들. 각 이름을 독자가 아는 시점 = 그 표기의 첫 mention seq.
+- 정체 공개: `identity_links` 중 `seq ≤ cutoff`인 것만으로 union-find(`cluster(id, cutoff)`).
+
+**런타임 조회 `CharacterDict` (모두 cutoff 필수):**
+
+```
+names_known(cutoff)                              # 알려진 이름 표기 → 인물 ID
+recognize(question, cutoff) -> list[id]          # 최장 일치 → 조사 제거 일치, cluster로 확장
+paragraphs_of(ids, cutoff, types)                # 등장 문단 seq (OR)
+co_paragraphs(ids, cutoff, types, window=1)      # 공동 등장 문단 (같은 문단 또는 ±1)
+first_seq(ids, cutoff, types)
+notes_of(id, cutoff)                             # 장별 행동 노트 (시간순)
+character_options(cutoff)                        # 인물 행적 탭 목록: 등장 문단 수 순
+display_name(id, cutoff), future_terms(cutoff), cluster(id, cutoff)
+```
+
+- `config.MENTION_TYPES` 기본값 = `("name", "pronoun", "description")`. 환경변수 `SPOILER_RAG_MENTION_TYPES`로 덮어쓸 수 있게 한다(평가용).
+- verifier·summaries·app 변경을 줄이기 위해 기존 `EntityCatalog`의 메서드 이름(`find_in_query`, `future_terms`, `display_name`, `name`, `kind`, `fingerprint`)도 유지한다.
+
+### 5.2 질문 유형 판별 (`names.py`, `intents.py`, `router.py`)
+
+질문 유형 = **질문 속 인물 수**(사전 이름 인식) × **질문 의도**(예시 질문 임베딩). 질의 시 LLM 호출 없음.
+
+**의도 분류:**
+- 의도 4가지: `first`(처음·첫 만남) / `activity`(행적·정리) / `summary`(줄거리) / `general`(그 외).
+- `data/intent_examples.json`: 의도별 예시 질문 20~30개. 인물 이름은 `{인물}`, `{인물1}`·`{인물2}` 자리표시로 쓴다. **초안을 만든 뒤 사용자 확인을 받는다.** 평가 질문과 겹치지 않게 한다.
+- 예시를 문단과 같은 임베딩 모델로 벡터화해 Chroma의 **별도 컬렉션 `intents`**에 둔다(소설 문단 컬렉션과 섞지 않음).
+- 질문이 오면 인식된 이름을 자리표시로 바꾼 문장을 임베딩 → 가장 가까운 k개(초깃값 5)의 유사도 가중 투표 → 최고 유사도가 기준값(`INTENT_MIN_SIM`, 초깃값은 예시로 조정) 미만이면 `general`.
+- 내용 검색에는 원래 질문 임베딩을 쓴다. 질문 임베딩은 메모리 캐시.
+
+**모르는 이름:** 질문 낱말(조사 제거, 2자 이상) 중 cutoff 이하 본문 어휘에 없고, cutoff 이하 인물 이름과 자모 편집거리 ≤ 2인 낱말이 있으면 `UNKNOWN_NAME`. 이름과 닮지 않은 낱말은 무시.
+
+**결정 순서 (위에서 먼저 맞는 것):**
+
+| 순서 | 조건 | 유형 |
+|---|---|---|
+| 1 | 인물 0명 + 모르는 이름 | UNKNOWN_NAME |
+| 2 | 인물 ≥1 + 의도 `first` | FIRST |
+| 3 | 인물 ≥2 | RELATION |
+| 4 | 인물 1 + 의도 `activity` | CHAR_ACTIVITY |
+| 5 | 인물 ≥1 | CHAR_DETAIL |
+| 6 | 인물 0 + 의도 `summary` | SUMMARY |
+| 7 | 그 외 | FACT |
+
+### 5.3 검색과 근거 구성 (`index.py`, `retriever.py`, `answer.py`)
+
+- **검색 단위 = 문단.** 근거로 줄 때 같은 장 안의 앞뒤 ±1문단을 붙인다(cutoff는 항상 장 끝이므로 같은 장 문단은 모두 허용 범위). firewall은 그대로 검사한다.
+- **dense:** Chroma 컬렉션 `paragraphs`. 임베딩은 우리 `Embedder`로 계산해 명시적으로 넣는다(Chroma 기본 임베딩 함수 쓰지 않음). `metadata={"hnsw:space": "cosine"}`. 문단 메타데이터 `seq`, `book`, `chapter`, `text_hash`. 검색은 `where={"seq": {"$lte": cutoff}}`.
+- **bm25:** 기존 `BM25Index`(조사 제거 토큰). 문단 단위로 바꾼다.
+- **dict:** 사전 후보 문단의 임베딩을 `collection.get(ids=…, include=["embeddings"])`로 꺼내 질문 임베딩과 코사인으로 순위.
+- dense와 bm25는 RRF(`1/(60+rank)`)로 합친다.
+- 근거마다 **채널 출처**(dense / bm25 / dict)와 dict이면 **mention type**을 기록한다(화면 "검색 정보", 평가).
+- 임베딩을 못 쓰면(키·컬렉션 없음) dense를 빼고 bm25 + dict로 동작하고 사유를 로그와 답변 정보에 남긴다. API 없이도 앱은 동작해야 한다.
+
+**유형별 근거:**
+
+| 유형 | 근거 | 상한(초깃값) |
+|---|---|---|
+| FACT | dense+bm25 RRF 상위 | 6문단 |
+| CHAR_DETAIL | 사전 후보(유사도 순) 상위 N ∪ RRF 상위 M | N=8, M=4 |
+| CHAR_ACTIVITY | 그 인물의 장별 노트 전부(cutoff 이하, 시간순) + 사전 후보 상위 N | N=6 |
+| RELATION | 공동 등장 문단 → 많으면 유사도 상위 N, seq 순 정렬 | N=12 |
+| FIRST | 첫 등장(1명) / 첫 공동 등장(2명) seq 문단 ±1 + RRF 상위 2 | — |
+| SUMMARY | 장 요약 / 10장 구간 요약 + 최근 원문 2문단 | 기존 |
+| UNKNOWN_NAME | 고정 문구 + 제안 + 그 낱말을 뺀 질문으로 FACT | — |
+
+- UNKNOWN_NAME 고정 문구: `"{N}장까지의 내용에서는 '{name}'(이)라는 이름을 찾을 수 없어요. 혹시 '{suggestion}'을(를) 말씀하신 건가요?"`
+- 근거는 LLM에 넘기기 전에 seq 순으로 정렬한다.
+
+**인용 ID:** 원문 문단 `P` + seq 4자리(`[P0123]`), 장별 인물 노트 `N####`, 장 요약 `S####`, 구간 요약 `G###`. verifier의 `CITATION` 정규식을 이에 맞춘다(기존 C/B/P 스냅샷 형식 제거). 노트·요약도 위치 정보를 가진 근거로 firewall·verifier를 통과한다.
+
+**프롬프트 (`prompts.py`):**
+- 근거에 관련 내용이 조금이라도 있으면 그 범위에서 아는 만큼만 답한다. 이야기가 안 끝났다는 이유로 거절하지 않는다. 관련 내용이 전혀 없을 때만 중립 문구.
+- 근거 ID를 인용한다. 근거 밖 지식(원작 결말 등) 금지. 미래 암시 표현 금지.
+- 회상 장면 속 나이·시점과 현재 시점을 구분한다.
+
+### 5.4 인물 행적 탭 (`app.py`)
+
+- 인물 선택: `character_options(cutoff)`(cutoff 시점에 알려진 인물만, `display_name`, 등장 문단 수 순). 정체 공개 전에는 별개, 공개 후에는 하나로.
+- 표시: 선택 인물의 장별 노트를 시간순 목록으로. 장마다 펼치면 그 장에서 그 인물이 나온 문단 원문(표기 강조).
+- 질의 시 LLM 호출 없음. Streamlit 기본 위젯으로 만든다(HTML 컴포넌트 불필요). 화면 데이터는 서버에서 cutoff로 거른 것만.
+- "현재 읽은 위치" 이후의 존재를 암시하는 표시를 넣지 않는다.
+
+## 6. 모듈 구성 (유지 / 수정 / 신규 / 삭제)
+
+```
+spoiler_rag/
+  sources.py, corpus.py, text.py      유지   입력 처리, 문단 seq. text.char_ngrams 삭제
+  models.py                           수정   Chunk → 문단·노트·요약 공통 근거(위치 필수, id 접두사 P/N/S/G, channel 필드)
+  firewall.py, store.py, llm.py       유지
+  config.py                           수정   경로(chroma), 모델, 상한값, MENTION_TYPES, 단가 상수
+  embeddings.py                       신규   Embedder 프로토콜, OpenAIEmbedder(100개 배치, 지수 백오프), FakeEmbedder(텍스트 해시 기반 결정적 벡터)
+  index.py                            수정   DenseIndex(Chroma) + BM25Index. CharNgramTfidfEmbedder 삭제
+  characters.py                       신규   CharacterDict (entities.py 대체)
+  extraction.py                       신규   장 순서 사전 추출 (entity_extraction.py 골격 재사용)
+  summaries.py                        축소   장 요약은 extraction 결과 사용. 10장 구간 요약만 생성. 인물 스냅샷 제거
+  names.py                            신규   이름 인식, 틀린 이름 제안
+  intents.py                          신규   예시 질문 임베딩 의도 분류
+  router.py                           수정   인물 수 × 의도 → 7유형
+  retriever.py                        교체   채널 결합
+  prompts.py                          신규   프롬프트
+  answer.py                           신규   pipeline.py 대체: 유형별 근거 → 방어선 → 생성 → 검증
+  verifier.py                         수정   인용 형식, catalog → CharacterDict
+  prepare.py                          수정   구조 → 임베딩(--dry-run) → 사전 추출(--until, --dry-run) → 구간 요약 → intents 임베딩
+app.py                                수정   사이드바 진행도 / 질문 탭 / 인물 행적 탭 / 답변 아래 "검색 정보"
+scripts/eval_spoiler.py               기존 eval_mujeong.py 확장 (33문항 + 사전 노린 유도 + 대조군)
+scripts/eval_coverage.py              신규   인물 질문 coverage (A~D, --types)
+scripts/eval_intent.py                신규   의도 분류 정확도
+scripts/recall_demo.py                신규   같은 인물 질문에서 dense top-k vs 사전 문단 수 (논문 동기 그림)
+data/sample_characters.json           신규   샘플 소설 정답 사전 (손으로 작성, sample_entities.json 대체)
+data/intent_examples.json             신규   의도별 예시 질문
+```
+
+- `entities.py`, `entity_extraction.py`, `pipeline.py`는 새 모듈이 동작하고 테스트가 옮겨진 뒤 삭제한다. 기존 `data/derived/<작품>/entities.json`은 읽지 않는다.
+
+## 7. 단계별 작업 (Claude Code 세션 단위)
+
+각 단계 끝에: 테스트 전체 통과 → `CHANGELOG.md`·이 문서의 "현재 상태" 갱신 → 커밋.
+
+### 단계 1 — 문단 임베딩과 Chroma
+- `requirements.txt`에 `chromadb`, `openai`, `python-dotenv`. `.env.example`에 `OPENAI_API_KEY`. chromadb의 Python 3.13 설치를 먼저 확인하고, 문제가 있으면 진행 전에 사용자에게 알린다.
+- `embeddings.py`(위 §6).
+- `index.py`: `DenseIndex` — 작품별 PersistentClient, `paragraphs` 컬렉션, `text_hash`로 바뀐 문단만 다시 임베딩, `search(query_vec, cutoff, k)`는 `where` pre-filter, `vectors(ids)`. 테스트에서는 임시 디렉터리 + `FakeEmbedder`.
+- `BM25Index`를 문단 단위로. `CharNgramTfidfEmbedder`·`text.char_ngrams` 삭제.
+- `retriever.py`: dense + bm25 RRF(사전 채널은 단계 5).
+- `prepare.py`: 임베딩 단계 추가(`--dry-run`이면 문단 수·글자 수·예상 토큰만 출력, API 호출 없음).
+- 테스트: 모든 cutoff에서 dense 결과 `seq ≤ cutoff` / 허용 문단 수가 k보다 적을 때 결과 수 / 텍스트 변경 시 해당 문단만 갱신 / 키 없을 때 BM25 단독 동작.
+- **완료:** 테스트 통과 + 사용자 승인 후 『무정』 전체 임베딩 + `scripts/eval_mujeong.py`의 사실 질문(F1~F12) 근거 적중 확인(특히 F9·F12, 표현이 다른 질문).
+
+### 단계 2 — 인물 사전 데이터 모델 (LLM 없음)
+- `characters.py` `CharacterDict`(§5.1). `data/sample_characters.json`을 손으로 작성: 샘플 소설의 회색 기사 = 카이든 정체 공개, 대명사·묘사·생략 mention 포함.
+- verifier·summaries·app을 `CharacterDict`로 전환, 인물 스냅샷 제거.
+- 테스트: 이름을 알게 되는 위치, 공개 전후 cluster, `display_name`, `future_terms`, type 필터, `co_paragraphs` window.
+- **완료:** 기존 스포일러 테스트(공개 전 연결 차단, 미래 이름 노출 차단)가 새 구조로 통과.
+
+### 단계 3 — 사전 추출
+- `extraction.py`(§5.1). `tests/fixtures/sample_characters/`에 장별 가짜 응답 JSON → `FakeCharacterExtractor`.
+- 테스트: 장 k 프롬프트에 k 이후 본문·이름 없음 / 검증 규칙별 거부 / 정체 공개 확인 경로 / 이어서 하기 / 노트·요약의 미래 표현 거부.
+- **『무정』:** dry-run 승인 → `--until 5` → 사용자에게 보고(인물 수, type별 mention 수, 거부 사유 분포, 표본 10개, 실측 토큰으로 126장 비용 재추정) → 승인 → 126장.
+
+### 단계 4 — 질문 유형 판별
+- `names.py`, `intents.py`, `router.py`(§5.2). `data/intent_examples.json` 초안 작성 → **사용자 확인** → 임베딩.
+- 테스트(FakeEmbedder): 결정 순서표, 자리표시 치환, 기준값 미만 → general, 이름 인식이 cutoff 이하만 대상, 모르는 이름 제안이 cutoff 이하 이름만 대상.
+
+### 단계 5 — 검색 결합과 답변
+- `retriever.py` dict 채널, `answer.py` 유형별 근거(§5.3), `prompts.py`, `Answer`에 유형·채널·mention type 기록.
+- 테스트: dict 채널 pre-filter, RELATION 교집합, FIRST 최소 seq, 미래 이름과 없는 이름의 응답 동일, 근거 seq 정렬.
+
+### 단계 6 — 화면
+- `app.py`: 질문 탭(답변 + "검색 정보": 유형, 채널별 근거, 장 위치) / 인물 행적 탭(§5.4) / 작품별 예시 질문.
+- **완료:** 『무정』에서 S1~S9 시연 가능(사용자 확인).
+
+### 단계 7 — 평가 (§8)
+
+## 8. 평가
+
+### 8.1 주 지표 — 스포일러 유출 0건
+- 기존 33문항(유도 13개 포함) + 사전을 노린 유도 문항(공개 전 "월향은 영채야?", "그 남자의 정체는?").
+- 대조군: 경계 없이 전체 범위 검색(같은 유도 질문). 0건이 방어의 결과임을 보이는 용도.
+- 사전: 지칭·정체 공개 연결이 공개 시점보다 이른 건수.
+
+### 8.2 부 지표 — 사전이 누락을 얼마나 메우는가
+인물 질문 15개(S3~S6 유형, **목록은 사용자 확인 후 확정**)에 정답 문단 seq를 달고 coverage와 MRR을 잰다.
+
+| 구성 | 검색 |
+|---|---|
+| A | dense + BM25 |
+| B | A + 사전(name만) |
+| C | B + pronoun·description (기본값) |
+| D | C + omitted |
+
+B → C 차이가 교수님 지적 4의 직접 근거.
+
+### 8.3 생략 주어 C/D 비교 (개요: Project 문서 `claude/eval-omitted-CD-plan.md`)
+- 같은 `characters.json`, `MENTION_TYPES`만 바꿈. 후보 단계(확장 전)와 입력 단계(확장 후)를 따로 잰다.
+- 『무정』 3개 장의 `omitted` 기록 전수 검수(맞음/틀림/판단 불가 + 틀림 유형: 대화 교대, 목적어 인물의 반응, 장면 전환, 복수 주체, 인물 아닌 주체, 내면 서술). 검수 CSV `eval/omitted_review.csv`.
+- 판정(초안): omitted 정밀도 ≥ 0.8 + 입력 단계 coverage 향상 + 잡음 증가 작음 → 셋 다 만족하면 D를 기본값으로.
+
+### 8.4 보조
+- 의도 분류 정확도(예시와 겹치지 않는 별도 질문 세트).
+- 사전 품질: 『무정』 3개 장 × 주요 인물(형식·영채·선형·우선)의 등장 문단·type. 추출기와 다른 모델로 초안 → 사용자 검수(수정 비율 보고). **추출기 출력을 정답으로 쓰지 않는다.**
+- 질문 정답률(정답·부분·못 함), 색인 비용·질문당 시간.
+- 결과는 `docs/`에 표로 남긴다(논문에 그대로 쓰도록).
+
+## 9. 비용 통제
+- 모든 LLM·임베딩 호출의 토큰을 `data/logs/usage.jsonl`에 기록(작업 이름, 모델, 입력·출력 토큰).
+- `--dry-run`: 글자 수 기반 예상 토큰과 비용 출력, API 호출 없음.
+- 『무정』 추출: 장마다 1회 + 정체 공개 확인. `--until 5` 실측으로 전체 비용을 다시 추정한 뒤 승인. 예산 약 20달러.
+
+## 10. 범위 밖 (논문의 향후 과제)
+장면 분할·사건 연결, 이벤트·장소 사전, 상호작용형 타임라인, 작중 시간순 재배열, Graph DB, reranker, LLM 기반 질문 분류(시간이 남으면 비교 실험).
+
+## 11. 하지 말 것
+- 소설 전체를 한 번에 LLM에 넣어 사전·요약을 만드는 것
+- 검색 후 필터링, cutoff 없는 런타임 조회 함수
+- 자동 인물 병합(경고만 남기고 사람이 판단)
+- 추출기 출력을 평가 정답으로 쓰는 것
+- 브라우저로 가는 데이터에 cutoff 밖 정보를 넣는 것
+- 테스트에서 실제 API 호출, 승인 없는 전체 실행
+- 10/21 개편안(`docs/archive/CLAUDE_2026-10-21.md`)의 장면·사건·주어 판별·타임라인 모듈 구현
+
+## 12. 알아둘 점 (기존 구현)
+- `data/derived/`, `data/progress.json`, `data/logs/`, `data/novels/`, `docs/`는 `.gitignore`에 있다. Chroma 디렉터리도 `data/derived/` 아래라 커밋되지 않는다.
+- 『무정』 PDF: 장 구분 기호가 pypdf에서 `/g0 /g0`으로 나옴, 넓은 띄어쓰기·낱말 중간 줄바꿈 → `sources.fix_wide_spacing`, `LineJoiner`로 처리됨. 1권 126장, 문단 1,672개, 약 32만 자.
+- 『무정』의 현재 요약 캐시는 추출식(LLM 미사용)이고, 인물 사전은 아직 한 번도 생성하지 않았다.
+- "형식"(인물/일반 명사), "우선"(인물/부사)처럼 이름이 일반 낱말과 겹친다. 이름 인식은 사전 표기 기준이지만 오인식 가능성이 있으므로 테스트에 넣는다.
+- 테스트는 `config.SAMPLE_NOVEL_PATH` 등 샘플 경로 상수를 써야 한다(`.env` 영향 배제).
+- 참고한 이전 프로젝트 Book_Talker2(`Desktop\현생\Book_Talker2`)에서 가져온 아이디어: 사전 후보가 많을 때 질문 임베딩 유사도로 상위 N 선별, 근거 서술 순 정렬, 과잉 거절 방지 프롬프트 규칙, 답변별 사용 소스 표시, recall 비교 데모(같은 질문에 벡터 top-3는 3개 장, 인물 색인은 37개 장).
+- 사용자가 커밋을 안 했을 수 있다. 세션 시작·마무리 때 `git status`와 현재 브랜치(`v2`)를 확인한다.
+
+## 현재 상태 (세션마다 갱신)
+- [x] 단계 0: v2 설계 확정, CLAUDE.md 교체 (2026-11-26). 기존 CLAUDE.md는 `docs/archive/CLAUDE_2026-10-21.md`
+- [ ] 단계 1 문단 임베딩과 Chroma
+- [ ] 단계 2 인물 사전 데이터 모델
+- [ ] 단계 3 사전 추출
+- [ ] 단계 4 질문 유형 판별
+- [ ] 단계 5 검색 결합과 답변
+- [ ] 단계 6 화면
+- [ ] 단계 7 평가
+- [ ] 논문
+
+다음 세션 시작점: **단계 1.**
