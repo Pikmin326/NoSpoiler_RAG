@@ -469,3 +469,28 @@ def test_prepare_for_another_novel_does_not_inherit_the_sample_dictionary(tmp_pa
     novel = tmp_path / "other.txt"
     assert config.paths_for(novel, prepare.MANUAL_CHARACTERS).manual_characters is None
     assert config.paths_for(SAMPLE_NOVEL_PATH).manual_characters == SAMPLE_CHARACTERS_PATH
+
+
+def test_hanja_annotation_is_removed_from_names_and_forms():
+    # 모델이 "세라(世羅)"처럼 괄호 병기를 붙여도 이름·표기는 한글만 남는다.
+    def hanja(r):
+        r["new_characters"][2]["name"] = "세라(世羅)"
+        for item in r["paragraphs"]:
+            for m in item["mentions"]:
+                if m["form"] == "세라":
+                    m["form"] = "세라(世羅"
+
+    _, _, builder, _ = run({"1권 1장": lambda r: hanja(r) or r}, until=1)
+    assert "세라" in {c["label"] for c in builder.characters}
+    assert {m["form"] for m in builder.mentions if m["char"] == "C003" and m["type"] == "name"} == {"세라"}
+    assert not builder.rejected
+
+
+def test_character_note_is_checked_at_the_end_of_its_first_chapter():
+    # 하벨(1권 1장 [1]에 처음 나옴)의 설명에 같은 장 [4]에서 알게 되는 "세라"가 나와도 미래 이름이 아니다.
+    def note(r):
+        r["new_characters"][0]["note"] = "늙은 등대지기. 세라가 웃는 모습을 본 몇 안 되는 사람이다."
+
+    _, _, builder, _ = run({"1권 1장": lambda r: note(r) or r}, until=1)
+    assert "세라가" in next(c["note"] for c in builder.characters if c["label"] == "하벨")
+    assert not builder.rejected

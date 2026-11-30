@@ -35,7 +35,7 @@ from .models import Chapter
 from .usage import UsageLogger, describe_cost, estimate_tokens
 from .verifier import META_SPOILER_PHRASES
 
-PROMPT_VERSION = "dict-v1"
+PROMPT_VERSION = "dict-v1"  # 2026-12-01 『무정』 1~5장 시험 뒤 지시문 보강(한자 병기·생략 주어). 아직 확정 전이라 v1 유지
 # 노트·요약에 들어가면 버리는 미래 암시 표현 (verifier의 메타 표현 + 아래).
 FUTURE_HINT_PHRASES = tuple(META_SPOILER_PHRASES) + ("훗날", "장차", "결국")
 
@@ -50,8 +50,12 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", (s or "").translate(_QUOTES)).strip()
 
 
+_HANJA_NOTE = re.compile(r"\s*[(（][^)）]*[)）]?")
+
+
 def _clean(s: str) -> str:
-    return _norm(s).strip("\"'.,·[]()")
+    """정규화 + 괄호 병기 제거("신우선(申友善)" → "신우선") + 양끝 문장부호 제거."""
+    return _HANJA_NOTE.sub("", _norm(s)).strip("\"'.,·[]()")
 
 
 def has_future_hint(text: str) -> str | None:
@@ -66,14 +70,15 @@ EXTRACTION_SYSTEM_PROMPT = """역할: 소설을 앞에서부터 한 장씩 읽�
 1. <chapter> 본문과 <known_characters>만 근거로 삼는다. 작품에 대한 사전 지식은 절대 쓰지 않는다(널리 알려진 작품이어도 마찬가지다). 이 장 이후의 일을 추측하지 않는다.
 2. 인물은 사람(또는 사람처럼 말하고 행동하는 존재)만 넣는다. 장소·물건·집단은 넣지 않는다.
 3. new_characters: <known_characters>에 없는 인물이 이 장에 처음 나오면 넣는다. key는 N1, N2, … 순서로 붙인다.
-   - 본문에 이름이 나오면 kind="named", name은 본문에 적힌 이름 그대로(뒤에 붙은 조사는 뗀다).
+   - 본문에 이름이 나오면 kind="named", name은 본문에 적힌 한글 이름 그대로 쓴다. 뒤에 붙은 조사와 괄호 속 한자 병기는 뗀다("신우선(申友善)이가" → "신우선").
    - 이름 없이 묘사로만 나오면 kind="unnamed", name은 짧은 묘사(예: "검은 옷의 남자").
    - note는 이 장까지 읽은 독자가 아는 범위의 한 줄 설명.
    - 이름을 숨긴 인물이나 정체가 밝혀지지 않은 인물은 별개의 인물로 등록한다. 같은 사람일 것 같다는 추측으로 기존 인물에 붙이지 않는다.
 4. paragraphs: 인물이 나오는 모든 문단을 문단 번호(p, 본문의 [번호])로 적고, mentions에 그 문단에서 누가 어떤 표기로 나왔는지 적는다.
    - who: <known_characters>의 ID(C001 …) 또는 new_characters의 key(N1 …).
-   - type: name(이름·호칭: "형식", "이 선생", "모르간 영주") / pronoun(대명사: 그, 그녀, 저이, 나) / description(묘사: "그 남자", "형식의 친구", "늙은 등대지기") / omitted(그 문단에서 주어가 생략된 채 그 인물이 말하거나 행동함).
-   - form: 본문에 적힌 글자 그대로 옮기고 뒤에 붙은 조사는 뗀다. omitted이면 null.
+   - type: name(이름·호칭: "형식", "이 선생", "모르간 영주") / pronoun(대명사: 그, 그녀, 저이, 나) / description(묘사: "그 남자", "형식의 친구", "늙은 등대지기") / omitted(그 문단에 그 인물을 가리키는 이름·대명사·묘사가 하나도 없지만, 주어가 생략된 채 그 인물이 말하거나 행동함).
+   - 이름이 일반 낱말과 글자가 같아도(예: 부사와 같은 이름) 그 자리에서 인물을 가리키면 name으로 적는다.
+   - form: 본문에 적힌 글자 그대로 옮기고 뒤에 붙은 조사와 괄호 속 한자 병기는 뗀다. omitted이면 null.
    - 같은 문단에서 같은 인물이 여러 표기로 나오면 표기마다 한 줄씩 적는다. 같은 표기는 한 번만 적는다.
    - 여러 사람을 한꺼번에 가리키는 표현("두 사람은")은 가리키는 인물마다 한 줄씩 적는다.
    - 대화 속에서 이름만 언급되는 인물도 그 문단에 나온 것으로 적는다.
@@ -709,10 +714,11 @@ class CharacterExtractionBuilder:
         for m in cd.mentions:
             first.setdefault(m.char, m.seq)
         for c in self.characters:
-            term = bad(c.get("note", ""), first.get(c["id"], 0)) if c.get("note") else None
+            # 인물 설명은 그 인물이 처음 나온 장을 다 읽은 뒤에 쓴 것이다 → 그 장 끝 기준.
+            ch = self.corpus.chapter_at(first.get(c["id"], 0))
+            term = bad(c.get("note", ""), ch.sequence_end if ch else 0) if c.get("note") else None
             if term:
                 removed += 1
-                ch = self.corpus.chapter_at(first.get(c["id"], 0))
                 self.rejected.append(
                     {
                         "chapter": [ch.book_number, ch.chapter_number] if ch else [0, 0],
@@ -772,11 +778,13 @@ class CharacterExtractionBuilder:
 
 # --------------------------------------------------------------- dry-run
 
-# `--dry-run` 어림값의 가정. `--until 5` 실측(usage.jsonl) 뒤 고친다.
-KNOWN_LINE_CHARS = 40  # <known_characters> 한 줄 평균 글자 수
-NEW_CHARACTERS_PER_CHAPTER = 1.0  # 장마다 새로 생기는 인물 수 (알려진 인물 목록이 자라는 속도)
-OUTPUT_TOKENS_PER_PARAGRAPH = 150  # 문단마다 mention JSON (사고 토큰 미포함)
-OUTPUT_TOKENS_PER_CHAPTER = 500  # 노트·요약
+# `--dry-run` 어림값의 가정. 2026-12-01 『무정』 1~5장 실측(haiku-5-5, effort medium)으로 맞췄다:
+# 입력 28,611 토큰(글자 수 어림 22,674의 1.26배), 출력 38,282 토큰(사고 토큰 포함, 문단 106개 → 문단당 약 360).
+INPUT_CALIBRATION = 1.26  # Claude 입력 토큰 / 글자 수 어림값 (임베딩 모델과 토크나이저가 달라 따로 둔다)
+KNOWN_LINE_CHARS = 60  # <known_characters> 한 줄 평균 글자 수 (설명 포함, 실측 약 60자)
+NEW_CHARACTERS_PER_CHAPTER = 1.0  # 장마다 새로 생기는 인물 수 (실측 1~5장 14명 → 이후 줄어든다고 보고 1로 둠)
+OUTPUT_TOKENS_PER_PARAGRAPH = 360  # 문단마다 mention JSON + 사고 토큰
+OUTPUT_TOKENS_PER_CHAPTER = 0  # 노트·요약 (위 문단당 값에 포함)
 
 
 @dataclass
@@ -797,7 +805,8 @@ def estimate_extraction(builder: CharacterExtractionBuilder, until: int | None =
         block = chapter_block(chapter, paras)
         lines = round(known + i * NEW_CHARACTERS_PER_CHAPTER)
         chars += len(block)
-        input_tokens += system + estimate_tokens([block]) + estimate_tokens(["가" * (lines * KNOWN_LINE_CHARS)])
+        raw = system + estimate_tokens([block]) + estimate_tokens(["가" * (lines * KNOWN_LINE_CHARS)])
+        input_tokens += round(raw * INPUT_CALIBRATION)
         output_tokens += OUTPUT_TOKENS_PER_PARAGRAPH * len(paras) + OUTPUT_TOKENS_PER_CHAPTER
     return ExtractionEstimate(len(todo), chars, input_tokens, output_tokens)
 
@@ -805,7 +814,7 @@ def estimate_extraction(builder: CharacterExtractionBuilder, until: int | None =
 def describe_estimate(est: ExtractionEstimate, model: str) -> str:
     return (
         f"장 {est.chapters}개 · 본문 {est.chars:,}자 → 입력 약 {est.input_tokens:,} 토큰 · 출력 약 {est.output_tokens:,} 토큰 "
-        f"(글자 수 기반 어림값, 사고 토큰·확인 호출 미포함) · {describe_cost(model, est.input_tokens, est.output_tokens)}"
+        f"(1~5장 실측으로 보정한 어림값, 확인 호출 미포함) · {describe_cost(model, est.input_tokens, est.output_tokens)}"
     )
 
 
