@@ -1,0 +1,80 @@
+{
+ "chapter": "2권 2장",
+ "response": {
+  "new_characters": [],
+  "paragraphs": [
+   {
+    "p": 1,
+    "mentions": [
+     {
+      "who": "C001",
+      "form": "하벨 영감",
+      "type": "name"
+     },
+     {
+      "who": "C001",
+      "form": "스승",
+      "type": "description"
+     },
+     {
+      "who": "C002",
+      "form": "리안",
+      "type": "name"
+     }
+    ]
+   },
+   {
+    "p": 2,
+    "mentions": [
+     {
+      "who": "C001",
+      "form": "하벨",
+      "type": "name"
+     },
+     {
+      "who": "C002",
+      "form": "리안",
+      "type": "name"
+     },
+     {
+      "who": "C004",
+      "form": "내 아들",
+      "type": "description"
+     }
+    ]
+   },
+   {
+    "p": 3,
+    "mentions": [
+     {
+      "who": "C001",
+      "form": "하벨",
+      "type": "name"
+     },
+     {
+      "who": "C002",
+      "form": "리안",
+      "type": "name"
+     }
+    ]
+   }
+  ],
+  "chapter_notes": [
+   {
+    "who": "C001",
+    "text": "봄 폭풍 밤에 쓰러지고, 리안에게 등대 열쇠를 맡기며 아들에게 미안하다고 전해 달라는 말을 남기고 숨을 거둔다."
+   },
+   {
+    "who": "C002",
+    "text": "쓰러진 스승 대신 혼자 불을 지키고, 하벨이 죽은 뒤 바위곶 등대의 하나뿐인 등대지기가 된다."
+   },
+   {
+    "who": "C004",
+    "text": "하벨의 마지막 말에 다시 나온다. 하벨은 아들을 만나면 미안하다고 전해 달라고 했다."
+   }
+  ],
+  "chapter_summary": "봄 폭풍 밤에 하벨이 쓰러진다. 하벨은 리안에게 등대 열쇠를 맡기고 아들에게 미안하다는 말을 남긴 뒤 숨을 거둔다. 리안은 바위곶 등대의 하나뿐인 등대지기가 된다.",
+  "reveals": []
+ },
+ "confirm": []
+}

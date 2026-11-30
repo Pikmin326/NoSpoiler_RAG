@@ -110,10 +110,10 @@ def paths_for(novel: str | Path, manual_characters: str | Path | None = None) ->
     )
 
 
-PATHS = paths_for(
-    os.environ.get("SPOILER_RAG_NOVEL") or SAMPLE_NOVEL_PATH,
-    os.environ.get("SPOILER_RAG_CHARACTERS") or None,
-)
+# 사용자가 .env로 지정한 사전. 샘플 소설의 기본 정답 사전(paths_for가 붙임)과 구분해야
+# `prepare --novel 다른소설`에 샘플 사전이 따라가지 않는다.
+MANUAL_CHARACTERS = os.environ.get("SPOILER_RAG_CHARACTERS") or None
+PATHS = paths_for(os.environ.get("SPOILER_RAG_NOVEL") or SAMPLE_NOVEL_PATH, MANUAL_CHARACTERS)
 NOVEL_PATH = PATHS.novel
 CHARACTERS_PATH = PATHS.characters
 SUMMARIES_PATH = PATHS.summaries

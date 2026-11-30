@@ -1,0 +1,110 @@
+{
+ "chapter": "1권 4장",
+ "response": {
+  "new_characters": [],
+  "paragraphs": [
+   {
+    "p": 1,
+    "mentions": [
+     {
+      "who": "C002",
+      "form": "리안",
+      "type": "name"
+     }
+    ]
+   },
+   {
+    "p": 2,
+    "mentions": [
+     {
+      "who": "C001",
+      "form": "하벨",
+      "type": "name"
+     },
+     {
+      "who": "C006",
+      "form": "영주",
+      "type": "description"
+     },
+     {
+      "who": "C002",
+      "form": "리안",
+      "type": "name"
+     }
+    ]
+   },
+   {
+    "p": 3,
+    "mentions": [
+     {
+      "who": "C005",
+      "form": "회색 기사",
+      "type": "name"
+     },
+     {
+      "who": "C005",
+      "form": "그",
+      "type": "pronoun"
+     },
+     {
+      "who": "C005",
+      "form": null,
+      "type": "omitted"
+     },
+     {
+      "who": "C002",
+      "form": "리안",
+      "type": "name"
+     },
+     {
+      "who": "C001",
+      "form": "네 스승",
+      "type": "description"
+     }
+    ]
+   },
+   {
+    "p": 4,
+    "mentions": [
+     {
+      "who": "C005",
+      "form": "회색 기사",
+      "type": "name"
+     },
+     {
+      "who": "C001",
+      "form": "하벨",
+      "type": "name"
+     },
+     {
+      "who": "C001",
+      "form": "그",
+      "type": "pronoun"
+     },
+     {
+      "who": "C002",
+      "form": "리안",
+      "type": "name"
+     }
+    ]
+   }
+  ],
+  "chapter_notes": [
+   {
+    "who": "C002",
+    "text": "지하실에서 비밀 수로 기록과 지도가 담긴 항해일지를 찾아 렌즈 받침 아래에 감춘다."
+   },
+   {
+    "who": "C001",
+    "text": "일지가 영주 손에 들어가면 안 된다며 숨기게 하고, 회색 기사가 떠난 밤 홀로 등대 꼭대기에 앉아 있다."
+   },
+   {
+    "who": "C005",
+    "text": "겨울이 오기 전 엘른을 떠나며 리안에게 등불을 지키고 스승을 돌보라고 당부한다."
+   }
+  ],
+  "chapter_summary": "리안은 지하실에서 검은 암초 아래 비밀 수로가 적힌 항해일지를 발견하고, 하벨의 말에 따라 렌즈 받침 아래에 숨긴다. 회색 기사는 리안에게 등불과 스승을 부탁하고 엘른을 떠난다.",
+  "reveals": []
+ },
+ "confirm": []
+}

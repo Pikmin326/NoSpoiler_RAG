@@ -1,0 +1,130 @@
+{
+ "chapter": "1권 3장",
+ "response": {
+  "new_characters": [
+   {
+    "key": "N1",
+    "kind": "named",
+    "name": "모르간 영주",
+    "note": "병사들을 데리고 엘른에 와서 등대를 영주 직속으로 두고 등대세를 걷겠다고 선포한다."
+   }
+  ],
+  "paragraphs": [
+   {
+    "p": 1,
+    "mentions": [
+     {
+      "who": "N1",
+      "form": "모르간 영주",
+      "type": "name"
+     },
+     {
+      "who": "N1",
+      "form": "그",
+      "type": "pronoun"
+     }
+    ]
+   },
+   {
+    "p": 2,
+    "mentions": [
+     {
+      "who": "C001",
+      "form": "하벨",
+      "type": "name"
+     },
+     {
+      "who": "C001",
+      "form": "늙은이",
+      "type": "description"
+     },
+     {
+      "who": "N1",
+      "form": "영주",
+      "type": "description"
+     },
+     {
+      "who": "N1",
+      "form": "모르간 영주",
+      "type": "name"
+     }
+    ]
+   },
+   {
+    "p": 3,
+    "mentions": [
+     {
+      "who": "C005",
+      "form": "회색 기사",
+      "type": "name"
+     },
+     {
+      "who": "C005",
+      "form": "그",
+      "type": "pronoun"
+     },
+     {
+      "who": "C002",
+      "form": "리안",
+      "type": "name"
+     },
+     {
+      "who": "C001",
+      "form": "하벨 영감",
+      "type": "name"
+     }
+    ]
+   },
+   {
+    "p": 4,
+    "mentions": [
+     {
+      "who": "C003",
+      "form": "세라",
+      "type": "name"
+     },
+     {
+      "who": "C005",
+      "form": "회색 기사",
+      "type": "name"
+     },
+     {
+      "who": "C005",
+      "form": "이름도 말하지 않는 사람",
+      "type": "description"
+     },
+     {
+      "who": "C002",
+      "form": "리안",
+      "type": "name"
+     }
+    ]
+   }
+  ],
+  "chapter_notes": [
+   {
+    "who": "N1",
+    "text": "병사들을 데리고 엘른에 와서 등대를 영주 직속으로 두고 등대세를 걷겠다고 선포한다."
+   },
+   {
+    "who": "C001",
+    "text": "광장에서 모르간 영주에게 맞서 등불은 세금을 낼 수 있는 배만 비추는 것이 아니라고 말한다."
+   },
+   {
+    "who": "C005",
+    "text": "마을 여관에 머물며 저녁마다 해변에서 리안에게 검 쥐는 법을 가르친다."
+   },
+   {
+    "who": "C002",
+    "text": "회색 기사에게 검술을 배우며, 그가 하벨의 등불 이야기를 이미 아는 것 같다고 느낀다."
+   },
+   {
+    "who": "C003",
+    "text": "이름을 말하지 않는 회색 기사를 믿지 않는다."
+   }
+  ],
+  "chapter_summary": "모르간 영주가 등대를 직속으로 두고 등대세를 걷겠다고 선포하자 하벨이 광장에서 맞선다. 회색 기사는 여관에 머물며 리안에게 검술을 가르친다. 세라는 회색 기사를 믿지 않는다.",
+  "reveals": []
+ },
+ "confirm": []
+}

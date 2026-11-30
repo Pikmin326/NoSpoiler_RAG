@@ -1,0 +1,102 @@
+{
+ "chapter": "2권 1장",
+ "response": {
+  "new_characters": [
+   {
+    "key": "N1",
+    "kind": "named",
+    "name": "에일라",
+    "note": "수도 카르벤에서 온 지도 제작자로, 모르간 영주의 의뢰로 해안을 측량하며 리안에게 옛 항해 기록을 묻는다."
+   }
+  ],
+  "paragraphs": [
+   {
+    "p": 1,
+    "mentions": [
+     {
+      "who": "N1",
+      "form": "에일라",
+      "type": "name"
+     },
+     {
+      "who": "N1",
+      "form": "지도 제작자",
+      "type": "description"
+     },
+     {
+      "who": "C006",
+      "form": "모르간 영주",
+      "type": "name"
+     }
+    ]
+   },
+   {
+    "p": 2,
+    "mentions": [
+     {
+      "who": "N1",
+      "form": "에일라",
+      "type": "name"
+     },
+     {
+      "who": "N1",
+      "form": null,
+      "type": "omitted"
+     },
+     {
+      "who": "C002",
+      "form": "리안",
+      "type": "name"
+     }
+    ]
+   },
+   {
+    "p": 3,
+    "mentions": [
+     {
+      "who": "C003",
+      "form": "세라",
+      "type": "name"
+     },
+     {
+      "who": "N1",
+      "form": "에일라",
+      "type": "name"
+     },
+     {
+      "who": "C006",
+      "form": "영주",
+      "type": "description"
+     },
+     {
+      "who": "N1",
+      "form": "그녀",
+      "type": "pronoun"
+     },
+     {
+      "who": "C002",
+      "form": "리안",
+      "type": "name"
+     }
+    ]
+   }
+  ],
+  "chapter_notes": [
+   {
+    "who": "N1",
+    "text": "수도 카르벤에서 온 지도 제작자로, 모르간 영주의 의뢰로 해안을 측량하며 리안에게 옛 항해 기록을 묻는다."
+   },
+   {
+    "who": "C002",
+    "text": "에일라에게 일지를 모른다고 답하지만, 그녀를 완전히 미워하지는 못한다."
+   },
+   {
+    "who": "C003",
+    "text": "에일라를 영주의 사람이라며 경계한다."
+   }
+  ],
+  "chapter_summary": "봄에 카르벤의 지도 제작자 에일라가 모르간 영주의 의뢰로 해안을 측량하러 온다. 에일라는 옛 항해 기록을 묻고, 리안은 모른다고 답한다. 세라는 에일라를 경계한다.",
+  "reveals": []
+ },
+ "confirm": []
+}

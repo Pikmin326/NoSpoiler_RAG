@@ -1,0 +1,107 @@
+{
+ "chapter": "1권 2장",
+ "response": {
+  "new_characters": [
+   {
+    "key": "N1",
+    "kind": "named",
+    "name": "회색 기사",
+    "note": "구조된 사람들 가운데 회색 갑옷을 입은 기사로, 이름을 말하지 않아 회색 기사라고 불린다."
+   }
+  ],
+  "paragraphs": [
+   {
+    "p": 1,
+    "mentions": [
+     {
+      "who": "C001",
+      "form": "하벨",
+      "type": "name"
+     },
+     {
+      "who": "C002",
+      "form": "리안",
+      "type": "name"
+     }
+    ]
+   },
+   {
+    "p": 2,
+    "mentions": [
+     {
+      "who": "C002",
+      "form": "리안",
+      "type": "name"
+     }
+    ]
+   },
+   {
+    "p": 3,
+    "mentions": [
+     {
+      "who": "N1",
+      "form": "회색 갑옷을 입은 기사",
+      "type": "description"
+     },
+     {
+      "who": "N1",
+      "form": "그",
+      "type": "pronoun"
+     },
+     {
+      "who": "N1",
+      "form": "회색 기사",
+      "type": "name"
+     }
+    ]
+   },
+   {
+    "p": 4,
+    "mentions": [
+     {
+      "who": "N1",
+      "form": "회색 기사",
+      "type": "name"
+     },
+     {
+      "who": "N1",
+      "form": "그",
+      "type": "pronoun"
+     },
+     {
+      "who": "C001",
+      "form": "하벨",
+      "type": "name"
+     },
+     {
+      "who": "C001",
+      "form": "스승",
+      "type": "description"
+     },
+     {
+      "who": "C002",
+      "form": "리안",
+      "type": "name"
+     }
+    ]
+   }
+  ],
+  "chapter_notes": [
+   {
+    "who": "C002",
+    "text": "폭풍 속에서 반사경을 돌려 화물선을 암초 바깥 수로로 이끈다. 회색 기사를 본 하벨의 손이 떨리는 것을 본다."
+   },
+   {
+    "who": "C001",
+    "text": "리안과 함께 폭풍 속에서 불을 지킨다. 회색 기사의 얼굴을 한참 바라보다가 말없이 등대로 돌아간다."
+   },
+   {
+    "who": "N1",
+    "text": "구조된 사람들 가운데 회색 갑옷을 입은 기사로, 이름을 말하지 않아 회색 기사라고 불린다."
+   }
+  ],
+  "chapter_summary": "가을 첫 폭풍 밤에 검은 암초에서 화물선이 조난한다. 리안은 반사경으로 바깥 수로를 비춰 배를 구한다. 구조된 사람 가운데 이름을 밝히지 않는 회색 기사가 있고, 하벨은 그의 얼굴을 보고 손을 떤다.",
+  "reveals": []
+ },
+ "confirm": []
+}

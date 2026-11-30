@@ -1,0 +1,145 @@
+{
+ "chapter": "2권 3장",
+ "response": {
+  "new_characters": [
+   {
+    "key": "N1",
+    "kind": "named",
+    "name": "카이든",
+    "note": "하벨의 무덤 앞에서 리안에게 자기 이름이 카이든이고 하벨이 아버지라고 밝힌다. 난파에서 살아남아 카르벤의 기사단에 들어갔고, 아버지를 볼 낯이 없어 이름을 숨겼다고 말한다."
+   }
+  ],
+  "paragraphs": [
+   {
+    "p": 1,
+    "mentions": [
+     {
+      "who": "C001",
+      "form": "하벨",
+      "type": "name"
+     },
+     {
+      "who": "C005",
+      "form": "회색 기사",
+      "type": "name"
+     },
+     {
+      "who": "C005",
+      "form": "그",
+      "type": "pronoun"
+     }
+    ]
+   },
+   {
+    "p": 2,
+    "mentions": [
+     {
+      "who": "C005",
+      "form": "회색 기사",
+      "type": "name"
+     },
+     {
+      "who": "C005",
+      "form": null,
+      "type": "omitted"
+     },
+     {
+      "who": "C002",
+      "form": "리안",
+      "type": "name"
+     },
+     {
+      "who": "N1",
+      "form": "카이든",
+      "type": "name"
+     },
+     {
+      "who": "N1",
+      "form": "내",
+      "type": "pronoun"
+     },
+     {
+      "who": "C001",
+      "form": "하벨",
+      "type": "name"
+     },
+     {
+      "who": "C001",
+      "form": "내 아버지",
+      "type": "description"
+     }
+    ]
+   },
+   {
+    "p": 3,
+    "mentions": [
+     {
+      "who": "N1",
+      "form": "카이든",
+      "type": "name"
+     },
+     {
+      "who": "C001",
+      "form": "아버지",
+      "type": "description"
+     },
+     {
+      "who": "C002",
+      "form": "리안",
+      "type": "name"
+     },
+     {
+      "who": "C001",
+      "form": "하벨",
+      "type": "name"
+     }
+    ]
+   }
+  ],
+  "chapter_notes": [
+   {
+    "who": "N1",
+    "text": "하벨의 무덤 앞에서 리안에게 자기 이름이 카이든이고 하벨이 아버지라고 밝힌다. 난파에서 살아남아 카르벤의 기사단에 들어갔고, 아버지를 볼 낯이 없어 이름을 숨겼다고 말한다."
+   },
+   {
+    "who": "C005",
+    "text": "하벨의 장례 열흘 뒤 엘른으로 돌아와 무덤 앞에 무릎을 꿇는다."
+   },
+   {
+    "who": "C002",
+    "text": "하벨이 남긴 마지막 말을 카이든에게 전한다."
+   }
+  ],
+  "chapter_summary": "회색 기사가 돌아와 하벨의 무덤 앞에서 자기 이름이 카이든이고 하벨의 아들이라고 밝힌다. 카이든은 난파에서 살아남아 기사단에 들어갔고, 아버지를 볼 낯이 없어 이름을 숨겼다고 말한다. 리안은 하벨의 마지막 말을 전한다.",
+  "reveals": [
+   {
+    "known_as": "C005",
+    "true_name": "N1",
+    "quote": "내 이름은 카이든이다."
+   },
+   {
+    "known_as": "C004",
+    "true_name": "N1",
+    "quote": "하벨은 내 아버지였다."
+   }
+  ]
+ },
+ "confirm": [
+  {
+   "names": [
+    "회색 기사",
+    "카이든"
+   ],
+   "explicit": true,
+   "quote": "내 이름은 카이든이다."
+  },
+  {
+   "names": [
+    "하벨의 아들",
+    "카이든"
+   ],
+   "explicit": true,
+   "quote": "하벨은 내 아버지였다."
+  }
+ ]
+}

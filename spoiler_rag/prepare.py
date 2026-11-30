@@ -1,17 +1,21 @@
-"""소설 하나를 질의 가능한 상태로 준비한다: 구조 인식 → 신경망 임베딩 → (인물 사전) → 요약 생성.
+"""소설 하나를 질의 가능한 상태로 준비한다: 구조 인식 → 신경망 임베딩 → 인물 사전 추출 → 요약 생성.
 
     python -m spoiler_rag.prepare                                  # .env의 SPOILER_RAG_NOVEL(기본: 샘플 소설)
     python -m spoiler_rag.prepare --dry-run                        # API를 부르지 않고 예상 토큰·비용만 출력
     python -m spoiler_rag.prepare --embed                          # 문단 임베딩 인덱스(Chroma) 생성 (OpenAI, 비용 발생)
+    python -m spoiler_rag.prepare --extract --until 5              # 인물 사전을 앞 5개 장까지 추출 (Claude, 비용 발생)
+    python -m spoiler_rag.prepare --summarize                      # 요약을 Claude로 생성 (비용 발생, 없으면 추출식)
     python -m spoiler_rag.prepare --novel data/novels/내소설.txt    # 다른 소설
     python -m spoiler_rag.prepare --novel data/novels/mujeong --no-llm  # 나뉜 파일(PDF·txt)이 든 폴더, 구조만 확인
     python -m spoiler_rag.prepare --rebuild                        # 사전·요약·임베딩을 처음부터 다시
 
 이미 처리한 부분은 건너뛰므로 여러 번 실행해도 된다(run_app.bat이 앱 시작 전에 매번 실행한다).
-Claude 인증 정보가 없으면 요약은 추출식으로 만든다.
-인물 사전(`characters.json`) 자동 추출은 v2 단계 3에서 이 명령에 다시 붙는다. 그전에는 손으로 만든 사전
-(`SPOILER_RAG_CHARACTERS`, 샘플 소설은 `data/sample_characters.json`)만 쓴다.
-임베딩은 비용이 드는 단계라 `--embed`를 붙였을 때만 API를 부른다. 캐시가 없으면 앱은 BM25만으로 검색한다.
+비용이 드는 단계는 플래그를 붙였을 때만 API를 부른다(불변 규칙 10). 플래그가 없으면 예상치만 보여 준다.
+- 임베딩 `--embed`: 캐시가 없으면 앱은 BM25만으로 검색한다.
+- 인물 사전 `--extract`(`--until N`): 장 순서 추출(`extraction.py`), 장마다 저장·이어서 하기. 손으로 만든 사전
+  (`SPOILER_RAG_CHARACTERS`, 샘플 소설은 `data/sample_characters.json`)을 쓰면 추출하지 않는다.
+- 요약 `--summarize`: 없으면 추출식 요약. 사전이 바뀌면 요약 캐시가 무효가 되므로, 앱을 켤 때마다 Claude 요약이
+  다시 돌지 않도록 기본값을 추출식으로 둔다.
 """
 
 from __future__ import annotations
@@ -20,9 +24,10 @@ import argparse
 import sys
 
 from .build_summaries import build_summaries
-from .config import DEFAULT_EMBEDDING_MODEL, PATHS, USAGE_LOG_PATH, NovelPaths, paths_for
+from .config import DEFAULT_EMBEDDING_MODEL, MANUAL_CHARACTERS, PATHS, USAGE_LOG_PATH, NovelPaths, paths_for
 from .corpus import Corpus, load_novel, paragraph_chunks
 from .embeddings import try_create_openai_embedder
+from .extraction import extract_characters
 from .index import DenseIndex, UnsafeIndexPathError, check_index_path
 from .llm import DEFAULT_MODEL
 from .sources import load_source
@@ -130,11 +135,14 @@ def main() -> None:
     p.add_argument("--embedding-model", default=DEFAULT_EMBEDDING_MODEL)
     p.add_argument("--embed", action="store_true", help="문단 임베딩 인덱스(Chroma)를 만든다 (OpenAI API, 비용 발생)")
     p.add_argument("--dry-run", action="store_true", help="API를 부르지 않고 예상 토큰·비용만 출력")
-    p.add_argument("--no-llm", action="store_true", help="Claude를 쓰지 않음 (요약은 추출식)")
-    p.add_argument("--rebuild", action="store_true", help="요약·임베딩을 처음부터 다시 생성")
+    p.add_argument("--extract", action="store_true", help="인물 사전을 장 순서로 추출한다 (Claude API, 비용 발생)")
+    p.add_argument("--until", type=int, help="사전 추출을 앞에서 N번째 장까지만")
+    p.add_argument("--summarize", action="store_true", help="요약을 Claude로 생성한다 (비용 발생, 없으면 추출식)")
+    p.add_argument("--no-llm", action="store_true", help="Claude를 쓰지 않음 (--extract·--summarize 무시)")
+    p.add_argument("--rebuild", action="store_true", help="요약·임베딩(과 --extract면 사전)을 처음부터 다시 생성")
     args = p.parse_args()
 
-    paths = paths_for(args.novel, PATHS.manual_characters) if args.novel else PATHS
+    paths = paths_for(args.novel, MANUAL_CHARACTERS) if args.novel else PATHS
     if not paths.novel.exists():
         sys.exit(f"소설 파일이나 폴더가 없습니다: {paths.novel}")
 
@@ -147,20 +155,28 @@ def main() -> None:
     # 1) 문단 임베딩 (Chroma)
     embed_corpus(corpus, paths, args.embedding_model, args.embed, args.dry_run, args.rebuild)
     print()
+
+    # 2) 인물 사전: 손으로 만든 사전을 지정했으면 그것, 아니면 장 순서 자동 추출
+    if paths.manual_characters:
+        print(f"[사전] 손으로 만든 인물 사전을 사용합니다: {paths.manual_characters}")
+    else:
+        extract_characters(
+            corpus,
+            paths.auto_characters,
+            args.model,
+            run=args.extract and not args.no_llm,
+            dry_run=args.dry_run,
+            until=args.until,
+            rebuild=args.rebuild and args.extract,
+        )
+    print()
     if args.dry_run:
-        print("[사전·요약] --dry-run: 이 단계는 건너뜁니다 (Claude 호출·캐시 저장 없음).")
+        print("[요약] --dry-run: 이 단계는 건너뜁니다 (Claude 호출·캐시 저장 없음).")
         return
 
-    # 2) 인물 사전 (자동 추출은 v2 단계 3에서 추가)
-    if paths.characters.exists():
-        print(f"[사전] 인물 사전을 사용합니다: {paths.characters}")
-    else:
-        print("[사전] 인물 사전이 없습니다. 자동 추출은 아직 지원하지 않습니다(개편 중). 검색·요약은 사전 없이도 동작합니다.")
-
     # 3) 요약 (사전이 바뀌었으면 사전 지문이 달라져 자동으로 다시 만든다)
-    print()
     summarizer: Summarizer = ExtractiveSummarizer()
-    if not args.no_llm:
+    if args.summarize and not args.no_llm:
         created, reason = try_create_summarizer(args.model)
         if created is None:
             print(f"[알림] 요약은 추출식으로 만듭니다: {reason}")
