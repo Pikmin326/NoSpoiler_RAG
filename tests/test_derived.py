@@ -1,20 +1,21 @@
-"""Phase 3: 장 요약·권 요약·인물 스냅샷의 스포일러 안전성과 재현성 테스트."""
+"""Phase 3: 장 요약·권 요약의 스포일러 안전성과 재현성 테스트. (인물 스냅샷은 v2 단계 2에서 제거)"""
 
 from __future__ import annotations
+
+import json
 
 import pytest
 
 from spoiler_rag import SpoilerSafeRAG
-from spoiler_rag.config import SAMPLE_ENTITIES_PATH as ENTITIES_PATH
+from spoiler_rag.config import SAMPLE_CHARACTERS_PATH as CHARACTERS_PATH
 from spoiler_rag.config import SAMPLE_NOVEL_PATH as NOVEL_PATH
 from spoiler_rag.corpus import chunk_corpus, load_novel
-from spoiler_rag.entities import EntityCatalog
+from spoiler_rag.characters import CharacterDict
 from spoiler_rag.firewall import enforce
 from spoiler_rag.models import Progress
 from spoiler_rag.summaries import (
     BOOK,
     CHAPTER,
-    SNAPSHOT,
     ClaudeSummarizer,
     DerivedBuilder,
     DerivedIndex,
@@ -26,10 +27,10 @@ from tests.test_spoiler_safety import RecordingGenerator
 
 
 def make_parts():
-    catalog, meta = EntityCatalog.load(ENTITIES_PATH)
-    corpus = load_novel(NOVEL_PATH, meta["series_id"], meta.get("series_title", ""))
+    catalog = CharacterDict.load(CHARACTERS_PATH)
+    corpus = load_novel(NOVEL_PATH, catalog.series_id, catalog.series_title)
     chunks = chunk_corpus(corpus)
-    catalog.bind(corpus, chunks)
+    catalog.bind(corpus)
     return corpus, chunks, catalog
 
 
@@ -87,7 +88,7 @@ def test_chapter_context_only_contains_earlier_chapters():
     fake = FakeSummarizer()
     store = SummaryStore()
     DerivedBuilder(corpus, chunks, catalog, fake, store).run()
-    by_label = {t.label: t for t, _ in fake.tasks if t.subject is None and "전체" not in t.label}
+    by_label = {t.label: t for t, _ in fake.tasks if "전체" not in t.label}
     # 3장 요약의 참고 문맥은 1·2장 요약 두 개뿐이다 (3장 자신이나 이후 장이 아님).
     assert len(by_label["1권 3장"].context) == 2
 
@@ -116,12 +117,25 @@ def test_records_contain_no_name_the_reader_has_not_met_yet(built):
             assert term not in r.text, (r.record_id, term)
 
 
-def test_kaiden_snapshot_does_not_exist_before_the_reveal(built):
+def test_only_chapter_and_book_summaries_are_built(built):
     corpus, chunks, catalog, store = built
-    reveal = corpus.chapter(2, 3).sequence_start
-    kaiden = [r for r in store.records if r.character_id == "character_kaiden"]
-    assert kaiden
-    assert all(r.generation_scope_end >= reveal for r in kaiden)
+    assert {r.kind for r in store.records} == {CHAPTER, BOOK}
+    assert {r.record_id[0] for r in store.records} == {"S", "B"}
+
+
+def test_old_cache_with_character_snapshots_still_loads(tmp_path):
+    path = tmp_path / "s.json"
+    corpus, chunks, catalog = make_parts()
+    store = SummaryStore()
+    DerivedBuilder(corpus, chunks, catalog, ExtractiveSummarizer(), store).run()
+    store.save(path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    old = dict(raw["records"][0], record_id="P0001", kind="character_snapshot", character_id="character_lian")
+    raw["records"] = [dict(r, character_id=None) for r in raw["records"]] + [old]
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    loaded = SummaryStore.load(path)
+    assert len(loaded) == len(store)  # 스냅샷만 버리고 나머지는 그대로 읽는다
+    assert all(r.kind in (CHAPTER, BOOK) for r in loaded.records)
 
 
 def test_derived_chunks_pass_the_firewall_only_inside_the_range(built):
@@ -133,9 +147,8 @@ def test_derived_chunks_pass_the_firewall_only_inside_the_range(built):
     assert allowed and blocked
     assert all(c.sequence_end <= cutoff for c in allowed)
     # 조회기도 같은 경계를 지킨다.
-    for c in index.summary_context(cutoff) + index.snapshot_timeline("character_lian", cutoff):
+    for c in index.summary_context(cutoff) + index.chapter_summaries(cutoff):
         assert c.sequence_end <= cutoff
-    assert index.latest_snapshot("character_kaiden", cutoff) is None
 
 
 # ------------------------------------------------------------------ 검증 실패
@@ -151,7 +164,7 @@ def test_leaky_summary_is_rejected_and_replaced_with_extractive():
     assert "카이든" not in ch1.text
     assert any("카이든" in i for i in ch1.issues)
     # 1회 재생성 후 포기하고, 재시도 때는 실패 사유가 피드백으로 전달된다.
-    first_calls = [(t, fb) for t, fb in fake.tasks if t.label == "1권 1장" and t.subject is None]
+    first_calls = [(t, fb) for t, fb in fake.tasks if t.label == "1권 1장"]
     assert len(first_calls) == 2 and first_calls[1][1]
 
 
@@ -249,7 +262,7 @@ def test_claude_prompt_contains_only_given_evidence():
 
 def test_summary_question_uses_chapter_summaries_within_progress():
     gen = RecordingGenerator()
-    rag = SpoilerSafeRAG.build(NOVEL_PATH, ENTITIES_PATH, generator=gen)
+    rag = SpoilerSafeRAG.build(NOVEL_PATH, CHARACTERS_PATH, generator=gen)
     progress = rag.progress_for(1, 3)
     answer = rag.ask("지금까지 줄거리 요약해 줘", progress)
     assert answer.query_type is QueryType.SUMMARY
@@ -262,7 +275,7 @@ def test_summary_question_uses_chapter_summaries_within_progress():
 
 
 def test_mid_chapter_progress_excludes_the_current_chapter_summary():
-    rag = SpoilerSafeRAG.build(NOVEL_PATH, ENTITIES_PATH, generator=RecordingGenerator())
+    rag = SpoilerSafeRAG.build(NOVEL_PATH, CHARACTERS_PATH, generator=RecordingGenerator())
     ch3 = rag.corpus.chapter(1, 3)
     mid = Progress("u", rag.corpus.series_id, 1, 3, ch3.sequence_start)  # 3장의 첫 문단까지만 읽음
     answer = rag.ask("지금까지 줄거리 요약해 줘", mid)
@@ -270,18 +283,16 @@ def test_mid_chapter_progress_excludes_the_current_chapter_summary():
     assert not any(c.location_label == "1권 3장 요약" for c in answer.evidence)
 
 
-def test_character_question_gets_the_latest_snapshot_not_a_future_one():
+def test_character_question_uses_dictionary_paragraphs_within_progress():
     gen = RecordingGenerator()
-    rag = SpoilerSafeRAG.build(NOVEL_PATH, ENTITIES_PATH, generator=gen)
+    rag = SpoilerSafeRAG.build(NOVEL_PATH, CHARACTERS_PATH, generator=gen)
     early = rag.progress_for(1, 2)
     answer = rag.ask("리안은 지금까지 어떤 일을 겪었어?", early)
-    snaps = [c for c in answer.evidence if c.content_type == SNAPSHOT]
-    assert len(snaps) == 1
-    assert snaps[0].sequence_end == early.current_sequence  # 가장 최근, 그러나 현재 이하
-    late = rag.progress_for(2, 4)
-    answer = rag.ask("리안은 지금까지 어떤 일을 겪었어?", late)
-    snaps = [c for c in answer.evidence if c.content_type == SNAPSHOT]
-    assert snaps[0].sequence_end == late.current_sequence
+    assert answer.query_type is QueryType.CHARACTER
+    assert all(c.content_type == "raw_chunk" for c in answer.evidence)  # 인물 스냅샷은 없다
+    lian = set(rag.characters.paragraphs_of(["C001"], early.current_sequence))
+    assert lian and {c.sequence_end for c in answer.evidence} & lian
+    assert all(c.sequence_end <= early.current_sequence for c in answer.evidence)
 
 
 def test_book_summary_replaces_chapters_of_finished_books_when_context_is_long(built):
@@ -298,6 +309,6 @@ def test_book_summary_replaces_chapters_of_finished_books_when_context_is_long(b
 
 
 def test_pipeline_without_cache_still_builds_summaries_in_memory():
-    rag = SpoilerSafeRAG.build(NOVEL_PATH, ENTITIES_PATH)
+    rag = SpoilerSafeRAG.build(NOVEL_PATH, CHARACTERS_PATH)
     assert rag.derived
     assert rag.derived.chapter_summaries(rag.corpus.max_sequence)

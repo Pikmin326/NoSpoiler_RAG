@@ -256,7 +256,7 @@ data/sample_characters.json           신규   샘플 소설 정답 사전 (손�
 data/intent_examples.json             신규   의도별 예시 질문
 ```
 
-- `entities.py`, `entity_extraction.py`, `pipeline.py`는 새 모듈이 동작하고 테스트가 옮겨진 뒤 삭제한다. 기존 `data/derived/<작품>/entities.json`은 읽지 않는다.
+- `entities.py`, `entity_extraction.py`, `pipeline.py`는 새 모듈이 동작하고 테스트가 옮겨진 뒤 삭제한다. 기존 `data/derived/<작품>/entities.json`은 읽지 않는다. (단계 2에서 `entities.py`·`entity_extraction.py`·`sample_entities.json` 삭제 완료. 옛 추출기 골격은 `git show f6df120:spoiler_rag/entity_extraction.py`.)
 
 ## 7. 단계별 작업 (Claude Code 세션 단위)
 
@@ -362,7 +362,11 @@ B → C 차이가 교수님 지적 4의 직접 근거.
   - 임시 조치: 인물 스냅샷 ID `P` → `R`(단계 2에서 스냅샷 제거 시 정리). verifier `CITATION`은 `[A-Z]\d{3,4}` 전체를 검사. 테스트용 Chroma는 임시 디렉터리(EphemeralClient는 1.5.8에서 컬렉션이 쌓이면 `Error finding id`).
   - 단계 5로 미룬 것: 근거에 같은 장 ±1문단 붙이기(§5.3), 근거별 채널 출처 기록. 단계 3 추출기부터 Claude 호출에도 `UsageLogger`를 붙인다.
   - 앱에서 『무정』을 쓰려면 `.env`에 `SPOILER_RAG_NOVEL=data/novels/mujeong` (화면의 작품 제목은 폴더 이름 `mujeong`으로 보임. 사전 메타데이터의 `series_title`로 바꿀 수 있음).
-- [ ] 단계 2 인물 사전 데이터 모델
+- [x] 단계 2 인물 사전 데이터 모델 (2026-11-30)
+  - 구현: `characters.py` `CharacterDict`(§5.1 조회 전부 + `find_in_query`·`name`·`kind`·`fingerprint` 호환, `bind(corpus)`, `mentions_in`, `representative`, `expand`), `data/sample_characters.json`(손으로 작성: 인물 8명, mention 100개·네 type, 노트 29, 장 요약 8, 회색 기사 C005·하벨의 아들 C007 → 카이든 C006 at seq 25), `config.MENTION_TYPES`·`parse_mention_types`·`SPOILER_RAG_CHARACTERS`·`CHARACTERS_PATH`, 인물 스냅샷 제거(`R` 접두사도), `Chunk.mentions` 삭제, retriever `by_characters`/`first_appearance`/`boost_characters`. 테스트 142개(`tests/test_characters.py` 26개). 상세는 CHANGELOG.
+  - 정한 해석(설계 문서에 없던 세부): `recognize`는 사람마다 **대표 ID 하나**를 돌려주고(라우터의 인물 수가 정확하도록), 조회 메서드가 cluster로 확장한다. 링크 `a → b`에서 b(밝혀진 정체)가 대표. `co_paragraphs`는 "한 사람이 나온 문단에서 나머지 모두가 ±window 안(같은 장)"이고 같은 인물로 밝혀진 ID는 한 사람. `future_terms`는 `bind` 후 이미 읽은 본문에 같은 글자가 있으면 뺀다(『무정』 부사 "우선" 대책). 공개 후 첫 등장은 공개 전 정체까지 거슬러 간다(카이든 → 1권 1장 "아들"). `characters.json`의 `first_seq`는 읽지 않는다(계산).
+  - 앱 사이드바는 cutoff까지 등장한 인물 수만 표시. 샘플 소설은 지정이 없으면 `sample_characters.json`을 쓴다. 『무정』은 사전이 없어 인물 인식 없이 동작(평가 결과 단계 1과 같음).
+  - `prepare`의 옛 사전 추출·`--compare`는 제거. summaries는 장·권 요약만(장 요약을 사전 추출 결과로 바꾸고 10장 구간 요약 `G`로 가는 것은 단계 3 이후).
 - [ ] 단계 3 사전 추출
 - [ ] 단계 4 질문 유형 판별
 - [ ] 단계 5 검색 결합과 답변
@@ -372,7 +376,10 @@ B → C 차이가 교수님 지적 4의 직접 근거.
 
 - 단가(`config.PRICES_USD_PER_MTOK`, 2026-11-30 사용자 입력, 100만 토큰당 달러): `text-embedding-3-small` 0.02 / `claude-haiku-5-5` 입력 0.1·출력 0.5 / `claude-sonnet-5-5` 입력 2·출력 10.
 
-다음 세션 시작점: **단계 2 (인물 사전 데이터 모델, API 불필요).**
-- 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 137개 통과 확인.
-- 할 일(§7 단계 2): `characters.py` `CharacterDict`(§5.1 조회 메서드 + 기존 `EntityCatalog` 메서드 이름 유지), `data/sample_characters.json` 손으로 작성(회색 기사 = 카이든 정체 공개, pronoun·description·omitted mention 포함, ID `C001`…), verifier·summaries·pipeline·app을 `CharacterDict`로 전환, 인물 스냅샷 제거(임시 `R` 접두사도 함께 정리), `config.MENTION_TYPES`.
-- 주의: 문단 근거 ID는 `P0123`(seq), 인물 ID는 `C001`. `chunk.mentions`는 문단 단위로 태깅된다(`corpus.paragraph_chunks`). `entities.py`·`entity_extraction.py`·`sample_entities.json`은 새 구조로 테스트를 옮긴 뒤 삭제.
+다음 세션 시작점: **단계 3 (사전 추출, `extraction.py`).**
+- 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 142개 통과 확인.
+- 할 일(§5.1, §7 단계 3): 장 순서 추출기 `extraction.py`(지시문, `<known_characters>`, `<chapter>` 문단 번호, 구조화 출력 스키마, 코드 검증 규칙, 정체 공개 확인 호출, 장마다 저장·이어서 하기, `prompt_version: dict-v1`). 출력은 단계 2의 `characters.json` v2 형식 그대로(`CharacterDict.from_dict`로 읽혀야 함). 옛 `EntityExtractionBuilder` 골격은 `git show f6df120:spoiler_rag/entity_extraction.py`.
+  - 테스트: `tests/fixtures/sample_characters/`에 장별 가짜 응답 JSON → `FakeCharacterExtractor`. 장 k 프롬프트에 k 이후 본문·이름 없음 / 규칙별 거부(`rejected`) / 정체 공개 확인 / 이어서 하기 / 노트·요약의 미래 표현(`future_terms` + `META_SPOILER_PHRASES` + 훗날·장차·결국) 거부. 가짜 추출 결과가 `data/sample_characters.json`과 같은 공개 시점을 내는지 비교하면 좋다.
+  - `prepare`에 사전 추출 단계(`--until`, `--dry-run` 예상 토큰·비용). Claude 호출에 `UsageLogger`를 붙인다.
+  - 『무정』: dry-run을 사용자에게 보여 승인 → `--until 5` → 보고(인물 수, type별 mention 수, 거부 사유 분포, 표본 10개, 실측 토큰으로 126장 비용 재추정) → 승인 → 126장. 결과는 `data/derived/mujeong/characters.json`(앱·평가가 자동으로 읽음).
+- 주의: 이름 인식은 글자 일치라 『무정』의 "형식"(일반 명사)·"우선"(부사)을 인물로 잘못 볼 수 있다(테스트 `test_name_that_is_also_a_common_word_is_a_known_limitation`). 사전이 생기면 eval 결과(라우팅)가 달라질 수 있으니 `tests/test_mujeong_eval.py` 하한을 다시 확인한다.

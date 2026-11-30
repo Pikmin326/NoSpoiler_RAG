@@ -12,12 +12,12 @@ import numpy as np
 import pytest
 
 from spoiler_rag import SpoilerSafeRAG, config, prepare, usage
-from spoiler_rag.config import SAMPLE_ENTITIES_PATH as ENTITIES_PATH
+from spoiler_rag.config import SAMPLE_CHARACTERS_PATH as CHARACTERS_PATH
 from spoiler_rag.config import SAMPLE_NOVEL_PATH as NOVEL_PATH
 from spoiler_rag.config import NovelPaths
 from spoiler_rag.corpus import load_novel, paragraph_chunks
 from spoiler_rag.embeddings import FakeEmbedder, OpenAIEmbedder, try_create_openai_embedder
-from spoiler_rag.entities import EntityCatalog
+from spoiler_rag.characters import CharacterDict
 from spoiler_rag.index import DenseIndex, DenseSource
 from spoiler_rag.models import Chunk
 from spoiler_rag.retriever import RetrievalTrace, SpoilerSafeRetriever
@@ -288,7 +288,7 @@ def test_bm25_is_paragraph_level_and_prefiltered(sample_paragraphs):
 def test_without_dense_the_pipeline_answers_with_bm25_and_records_why(tmp_path):
     log = tmp_path / "queries.jsonl"
     rag = SpoilerSafeRAG.build(
-        NOVEL_PATH, ENTITIES_PATH, log_path=log, dense=DenseSource(None, reason="OPENAI_API_KEY가 설정되어 있지 않습니다.")
+        NOVEL_PATH, CHARACTERS_PATH, log_path=log, dense=DenseSource(None, reason="OPENAI_API_KEY가 설정되어 있지 않습니다.")
     )
     assert rag.retriever.available_channels == ["bm25"]
     answer = rag.ask("등대의 불은 왜 중요해?", rag.progress_for(1, 4), use_llm=False)
@@ -302,13 +302,13 @@ def test_without_dense_the_pipeline_answers_with_bm25_and_records_why(tmp_path):
 
 
 def test_default_build_has_no_dense_channel():
-    rag = SpoilerSafeRAG.build(NOVEL_PATH, ENTITIES_PATH)
+    rag = SpoilerSafeRAG.build(NOVEL_PATH, CHARACTERS_PATH)
     assert rag.retriever.dense is None
     assert rag.retriever.available_channels == ["bm25"]
 
 
 def test_dense_channel_is_used_when_available():
-    rag = SpoilerSafeRAG.build(NOVEL_PATH, ENTITIES_PATH, dense=DenseSource(FakeEmbedder(), embed_missing=True))
+    rag = SpoilerSafeRAG.build(NOVEL_PATH, CHARACTERS_PATH, dense=DenseSource(FakeEmbedder(), embed_missing=True))
     answer = rag.ask("등대의 불은 왜 중요해?", rag.progress_for(1, 4), use_llm=False)
     assert answer.channels == ["dense", "bm25"]
     assert answer.retrieval_note == ""
@@ -325,7 +325,7 @@ class FailingQueryEmbedder(FakeEmbedder):
 
 def test_query_embedding_failure_falls_back_to_bm25_for_that_question(sample_paragraphs):
     index, _ = DenseSource(FailingQueryEmbedder(), embed_missing=True).build(sample_paragraphs)
-    retriever = SpoilerSafeRetriever(sample_paragraphs, EntityCatalog([]), index)
+    retriever = SpoilerSafeRetriever(sample_paragraphs, CharacterDict.empty(), index)
     trace = RetrievalTrace()
     assert retriever.hybrid("등대", sample_paragraphs[-1].sequence_end, trace=trace)
     assert trace.channels == ["bm25"]
@@ -337,7 +337,7 @@ def test_query_embedding_failure_falls_back_to_bm25_for_that_question(sample_par
 
 @pytest.fixture
 def tmp_paths(tmp_path) -> NovelPaths:
-    return NovelPaths(NOVEL_PATH, tmp_path, tmp_path / "entities.json", tmp_path / "summaries.json", None)
+    return NovelPaths(NOVEL_PATH, tmp_path, tmp_path / "characters.json", tmp_path / "summaries.json", None)
 
 
 def test_prepare_dry_run_and_default_never_call_the_api(tmp_paths, monkeypatch, capsys):

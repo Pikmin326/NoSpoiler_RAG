@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .entities import EntityCatalog
+from .characters import CharacterDict
 from .index import BM25Index, DenseIndex
 from .models import Chunk
 
@@ -37,13 +37,15 @@ class SpoilerSafeRetriever:
     def __init__(
         self,
         chunks: list[Chunk],
-        catalog: EntityCatalog,
+        characters: CharacterDict,
         dense: DenseIndex | None = None,
         dense_note: str = "",
     ):
         self.chunks = sorted(chunks, key=lambda c: c.sequence_end)
         self._by_id = {c.chunk_id: c for c in self.chunks}
-        self.catalog = catalog
+        # 문단 근거(sequence_start == sequence_end)를 seq로 찾는다. 인물 사전은 문단 seq를 돌려준다.
+        self._by_seq = {c.sequence_end: c for c in self.chunks if c.sequence_start == c.sequence_end}
+        self.characters = characters
         self.dense = dense
         # dense를 못 만든 사유 (키·캐시 없음 등). 질문마다 trace에 남긴다.
         self.dense_note = "" if dense else (dense_note or "신경망 임베딩이 설정되지 않았습니다.")
@@ -88,10 +90,13 @@ class SpoilerSafeRetriever:
         query: str,
         cutoff: int,
         top_k: int = 6,
-        boost_entities: list[str] | None = None,
+        boost_characters: list[str] | None = None,
         trace: RetrievalTrace | None = None,
     ) -> list[Chunk]:
-        """채널별 순위를 Reciprocal Rank Fusion(`1/(60+rank)`)으로 합친다."""
+        """채널별 순위를 Reciprocal Rank Fusion(`1/(60+rank)`)으로 합친다.
+
+        `boost_characters`가 있으면 그 인물이 (cutoff 시점 사전 기준으로) 나오는 문단에 가산점을 준다.
+        """
         scores: dict[str, float] = {}
         by_id: dict[str, Chunk] = {}
         for ranked in self.channel_results(query, cutoff, trace=trace).values():
@@ -99,35 +104,40 @@ class SpoilerSafeRetriever:
                 by_id[chunk.chunk_id] = chunk
                 scores[chunk.chunk_id] = scores.get(chunk.chunk_id, 0.0) + 1.0 / (RRF_K + rank + 1)
 
-        if boost_entities:
-            wanted = set(boost_entities)
+        if boost_characters:
+            # 인물마다(정체가 공개된 인물은 묶어서) cutoff 이하 등장 문단을 사전에서 조회한다.
+            appears = [set(self.characters.paragraphs_of([cid], cutoff)) for cid in boost_characters]
             for cid, chunk in by_id.items():
-                # cutoff 시점에 알 수 있는 엔티티 연결만 가산점에 사용한다.
-                hits = len(wanted & chunk.entity_ids_known_at(cutoff))
+                hits = sum(chunk.sequence_end in seqs for seqs in appears)
                 scores[cid] += hits * 0.5 / RRF_K
 
         ranked_ids = sorted(scores, key=scores.get, reverse=True)[:top_k]
         return [by_id[cid] for cid in ranked_ids]
 
-    def by_entities(
-        self, entity_ids: list[str], cutoff: int, require_all: bool = False, limit: int = 12
-    ) -> list[Chunk]:
-        """엔티티가 언급된 chunk를 서술 순서대로 반환한다 (구조화 조회)."""
-        wanted = set(entity_ids)
-        out = []
-        for c in self._in_range(cutoff):
-            known = c.entity_ids_known_at(cutoff)
-            if (wanted <= known) if require_all else (wanted & known):
-                out.append(c)
-        if len(out) > limit:
-            out = _spread(out, limit)
-        return out
+    def _paragraphs(self, seqs: list[int], cutoff: int) -> list[Chunk]:
+        # 사전은 cutoff 이하만 돌려주지만, 사전과 원문이 어긋난 경우까지 막도록 다시 확인한다.
+        return [c for s in seqs if s <= cutoff and (c := self._by_seq.get(s)) is not None]
 
-    def first_mention(self, entity_id: str, cutoff: int) -> Chunk | None:
-        for c in self._in_range(cutoff):
-            if entity_id in c.entity_ids_known_at(cutoff):
-                return c
-        return None
+    def by_characters(
+        self, character_ids: list[str], cutoff: int, together: bool = False, limit: int = 12
+    ) -> list[Chunk]:
+        """인물이 나오는 문단을 서술 순서대로 반환한다 (인물 사전 조회).
+
+        `together=True`면 모두가 함께 나오는 문단(같은 문단 또는 ±1문단)만. 많으면 고르게 `limit`개를 뽑는다.
+        (단계 5에서 질문 임베딩 유사도 순 선별로 바뀐다.)
+        """
+        if together:
+            seqs = self.characters.co_paragraphs(character_ids, cutoff)
+        else:
+            seqs = self.characters.paragraphs_of(character_ids, cutoff)
+        out = self._paragraphs(seqs, cutoff)
+        return _spread(out, limit) if len(out) > limit else out
+
+    def first_appearance(self, character_ids: list[str], cutoff: int) -> Chunk | None:
+        """첫 등장(한 명) 또는 첫 공동 등장(두 명 이상) 문단."""
+        seq = self.characters.first_seq(character_ids, cutoff)
+        found = self._paragraphs([seq], cutoff) if seq is not None else []
+        return found[0] if found else None
 
     def recent(self, cutoff: int, n: int = 2) -> list[Chunk]:
         """허용 범위의 마지막 n개 chunk. 요약에는 아직 반영되지 않은 가장 최근 장면을 보충한다."""

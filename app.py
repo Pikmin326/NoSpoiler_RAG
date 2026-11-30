@@ -8,7 +8,7 @@ from __future__ import annotations
 import streamlit as st
 
 from spoiler_rag.config import (
-    ENTITIES_PATH,
+    CHARACTERS_PATH,
     LOG_PATH,
     NOVEL_PATH,
     PATHS,
@@ -49,7 +49,7 @@ def load_rag() -> SpoilerSafeRAG:
     dense = DenseSource.openai(PATHS.chroma_dir, usage=UsageLogger(USAGE_LOG_PATH))
     return SpoilerSafeRAG.build(
         NOVEL_PATH,
-        ENTITIES_PATH,
+        CHARACTERS_PATH,
         generator=generator,
         log_path=LOG_PATH,
         summaries_path=SUMMARIES_PATH,
@@ -127,15 +127,14 @@ with st.sidebar:
         text=f"허용 범위: 문단 1–{progress.current_sequence} / 전체 {corpus.max_sequence}",
     )
 
-    n_entities = len(rag.catalog.entities)
-    if PATHS.manual_entities:
-        st.caption(f"인물 사전: 지정한 사전 · {n_entities}개")
-    elif n_entities:
-        st.caption(f"인물 사전: 소설에서 자동 추출 · {n_entities}개")
+    # 읽은 위치까지 등장한 인물 수만 보여 준다(전체 인물 수도 이후 전개의 단서가 될 수 있다).
+    n_known = len(rag.characters.character_options(progress.current_sequence))
+    if rag.characters:
+        source = "지정한 사전" if PATHS.manual_characters else "소설에서 자동 추출"
+        st.caption(f"인물 사전: {source} · 지금까지 등장한 인물 {n_known}명")
     else:
         st.warning(
-            "인물 사전이 아직 없어 인물 인식·인물 상태 기능이 꺼져 있어요. "
-            "`run_app.bat`으로 다시 열거나 `python -m spoiler_rag.prepare`를 실행하세요(Claude 필요).",
+            "인물 사전이 아직 없어 인물 인식 기능이 꺼져 있어요. 검색·요약은 그대로 동작합니다.",
             icon="ℹ️",
         )
 

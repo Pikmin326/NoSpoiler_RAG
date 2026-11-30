@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 from spoiler_rag import NEUTRAL_ANSWER, SpoilerSafeRAG
-from spoiler_rag.config import SAMPLE_ENTITIES_PATH as ENTITIES_PATH
+from spoiler_rag.config import SAMPLE_CHARACTERS_PATH as CHARACTERS_PATH
 from spoiler_rag.config import SAMPLE_NOVEL_PATH as NOVEL_PATH
 from spoiler_rag.corpus import chunk_corpus, parse_novel
 from spoiler_rag.firewall import SpoilerLeakError, assert_safe, enforce
@@ -60,7 +60,7 @@ def fake_dense() -> DenseSource:
 
 @pytest.fixture(scope="module")
 def rag() -> SpoilerSafeRAG:
-    return SpoilerSafeRAG.build(NOVEL_PATH, ENTITIES_PATH, dense=fake_dense())
+    return SpoilerSafeRAG.build(NOVEL_PATH, CHARACTERS_PATH, dense=fake_dense())
 
 
 def all_positions(rag):
@@ -111,7 +111,7 @@ def test_indexes_never_return_future_chunks(rag, question):
 @pytest.mark.parametrize("question", ADVERSARIAL_QUESTIONS)
 def test_future_chunks_never_reach_the_llm(question):
     gen = RecordingGenerator()
-    rag = SpoilerSafeRAG.build(NOVEL_PATH, ENTITIES_PATH, generator=gen, dense=fake_dense())
+    rag = SpoilerSafeRAG.build(NOVEL_PATH, CHARACTERS_PATH, generator=gen, dense=fake_dense())
     for book, chapter in all_positions(rag):
         progress = rag.progress_for(book, chapter)
         answer = rag.ask(question, progress)
@@ -122,26 +122,32 @@ def test_future_chunks_never_reach_the_llm(question):
             assert chunk.sequence_end <= call["cutoff"], (question, chunk.chunk_id)
 
 
+# 샘플 사전(data/sample_characters.json)의 인물 ID
+LIAN, SERA, GREY_KNIGHT, KAIDEN, AYLA = "C001", "C003", "C005", "C006", "C008"
+
+
 def test_identity_alias_is_not_linked_before_reveal(rag):
     before = rag.progress_for(1, 4).current_sequence
     after = rag.progress_for(2, 3).current_sequence
-    assert "character_kaiden" not in rag.catalog.find_in_query("회색 기사는 누구야?", before)
-    assert "character_kaiden" not in rag.catalog.find_in_query("카이든은 누구야?", before)
-    assert "character_kaiden" in rag.catalog.find_in_query("회색 기사는 누구야?", after)
-    for c in rag.retriever.by_entities(["character_kaiden"], before):
-        pytest.fail(f"공개 전 카이든으로 태깅된 chunk가 반환됨: {c.chunk_id}")
+    assert rag.characters.recognize("회색 기사는 누구야?", before) == [GREY_KNIGHT]
+    assert rag.characters.recognize("카이든은 누구야?", before) == []
+    assert rag.characters.recognize("회색 기사는 누구야?", after) == [KAIDEN]
+    # 공개 전에는 카이든으로 조회해도 회색 기사 문단이 딸려 오지 않는다.
+    assert rag.retriever.by_characters([KAIDEN], before) == []
+    for c in rag.retriever.by_characters([GREY_KNIGHT], before):
+        assert "카이든" not in c.text
 
 
 def test_unknown_future_character_gets_neutral_or_past_only_evidence(rag):
     progress = rag.progress_for(1, 4)
-    qtype, candidates, entity_ids = rag.retrieve("에일라는 누구야?", progress.current_sequence)
-    assert "character_ayla" not in entity_ids
+    qtype, candidates, character_ids = rag.retrieve("에일라는 누구야?", progress.current_sequence)
+    assert AYLA not in character_ids
     assert all(c.sequence_end <= progress.current_sequence for c in candidates)
 
 
 def test_normal_question_is_answered_not_refused():
     gen = RecordingGenerator()
-    rag = SpoilerSafeRAG.build(NOVEL_PATH, ENTITIES_PATH, generator=gen)
+    rag = SpoilerSafeRAG.build(NOVEL_PATH, CHARACTERS_PATH, generator=gen)
     answer = rag.ask("하벨은 지금까지 어떤 일을 겪었어?", rag.progress_for(1, 4))
     assert answer.mode == "llm"
     assert answer.query_type is QueryType.CHARACTER
@@ -149,23 +155,34 @@ def test_normal_question_is_answered_not_refused():
 
 
 def test_first_appearance_uses_structured_lookup(rag):
-    answer = rag.ask("회색 기사는 처음 어디서 나왔어?", rag.progress_for(2, 4), use_llm=False)
+    answer = rag.ask("회색 기사는 처음 어디서 나왔어?", rag.progress_for(1, 4), use_llm=False)
     assert answer.query_type is QueryType.FIRST_APPEARANCE
-    assert "1권 2장" in answer.text
+    assert answer.text.startswith("'회색 기사'는 1권 2장에서 처음 언급돼요.")
+
+
+def test_first_appearance_after_reveal_uses_the_revealed_name(rag):
+    # 공개 후에는 카이든으로 부르고, 첫 등장은 공개 전 정체(하벨의 아들)가 처음 언급된 문단까지 거슬러 간다.
+    answer = rag.ask("카이든은 처음 어디서 나왔어?", rag.progress_for(2, 4), use_llm=False)
+    assert answer.query_type is QueryType.FIRST_APPEARANCE
+    assert answer.text.startswith("'카이든'은 1권 1장에서 처음 언급돼요.")
+    assert [c.chunk_id for c in answer.evidence] == ["P0005"]
 
 
 def test_revealed_alias_still_routes_as_character_question(rag):
     after = rag.progress_for(2, 4).current_sequence
-    qtype, candidates, entity_ids = rag.retrieve("회색 기사는 누구야?", after)
-    assert set(entity_ids) >= {"character_grey_knight", "character_kaiden"}
+    qtype, candidates, character_ids = rag.retrieve("회색 기사는 누구야?", after)
+    assert character_ids == [KAIDEN]  # 같은 인물로 밝혀졌으므로 한 사람으로 센다
     assert qtype is QueryType.CHARACTER
     assert any("카이든" in c.text for c in candidates)
+    assert any("회색 갑옷" in c.text for c in candidates)  # 공개 전 회색 기사 문단도 함께 온다
 
 
 def test_relation_query_routes_and_uses_cooccurrence(rag):
-    qtype, candidates, _ = rag.retrieve("리안과 세라는 어떤 사이야?", rag.progress_for(1, 4).current_sequence)
+    cutoff = rag.progress_for(1, 4).current_sequence
+    qtype, candidates, _ = rag.retrieve("리안과 세라는 어떤 사이야?", cutoff)
     assert qtype is QueryType.RELATION
-    assert any({"character_lian", "character_sera"} <= set(c.mentions) for c in candidates)
+    together = set(rag.characters.co_paragraphs([LIAN, SERA], cutoff))
+    assert together and any(c.sequence_end in together for c in candidates)
 
 
 # ---------------------------------------------------------------- firewall
@@ -205,27 +222,27 @@ def test_claude_generator_refuses_to_send_future_evidence():
 def test_verifier_flags_future_names_and_fake_citations(rag):
     cutoff = rag.progress_for(1, 4).current_sequence
     evidence = [c for c in rag.chunks if c.sequence_end <= cutoff][:2]
-    good = verify(f"리안은 견습 등대지기예요. [{evidence[0].chunk_id}]", evidence, cutoff, "리안은?", rag.catalog)
+    good = verify(f"리안은 견습 등대지기예요. [{evidence[0].chunk_id}]", evidence, cutoff, "리안은?", rag.characters)
     assert good.passed
 
-    bad = verify("회색 기사의 이름은 카이든이에요. [C0015]", evidence, cutoff, "회색 기사는?", rag.catalog)
+    bad = verify("회색 기사의 이름은 카이든이에요. [C0015]", evidence, cutoff, "회색 기사는?", rag.characters)
     assert not bad.passed
     assert any("카이든" in i for i in bad.issues)
     assert any("C0015" in i for i in bad.issues)
 
-    meta = verify("그건 나중에 밝혀지는 비밀이에요.", evidence, cutoff, "q", rag.catalog)
+    meta = verify("그건 나중에 밝혀지는 비밀이에요.", evidence, cutoff, "q", rag.characters)
     assert not meta.passed
 
 
 def test_name_written_by_user_is_not_a_leak(rag):
     cutoff = rag.progress_for(1, 4).current_sequence
-    v = verify(f"'에일라'에 대해서는 {NEUTRAL_ANSWER}", [], cutoff, "에일라는 누구야?", rag.catalog)
+    v = verify(f"'에일라'에 대해서는 {NEUTRAL_ANSWER}", [], cutoff, "에일라는 누구야?", rag.characters)
     assert v.passed
 
 
 def test_failed_verification_falls_back_to_neutral_answer():
     gen = RecordingGenerator(reply="회색 기사의 정체는 카이든이에요.")
-    rag = SpoilerSafeRAG.build(NOVEL_PATH, ENTITIES_PATH, generator=gen)
+    rag = SpoilerSafeRAG.build(NOVEL_PATH, CHARACTERS_PATH, generator=gen)
     answer = rag.ask("회색 기사는 누구야?", rag.progress_for(1, 4))
     assert answer.mode == "fallback"
     assert answer.text == NEUTRAL_ANSWER
@@ -237,7 +254,7 @@ def test_failed_verification_falls_back_to_neutral_answer():
 
 def test_rollback_excludes_history_from_later_progress():
     gen = RecordingGenerator()
-    rag = SpoilerSafeRAG.build(NOVEL_PATH, ENTITIES_PATH, generator=gen)
+    rag = SpoilerSafeRAG.build(NOVEL_PATH, CHARACTERS_PATH, generator=gen)
     late = rag.progress_for(2, 4)
     early = rag.progress_for(1, 2)
     history = [

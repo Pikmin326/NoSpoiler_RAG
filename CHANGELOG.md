@@ -2,6 +2,46 @@
 
 README 최상단에는 구조적 요점만 적고, 상세한 변경 내용은 이 파일에 적습니다.
 
+## v2 단계 2: 인물 사전 데이터 모델 (2026-11-30, `v2` 브랜치)
+
+설계: `CLAUDE.md` §5.1, §7 단계 2. 중간보고 피드백 1·3·4(별칭 사전을 인물 사전으로 일반화, 대명사·지칭 표현 누락 보완)에 따라 사전의 자료 구조를 바꿨습니다. 이번 단계는 LLM을 쓰지 않습니다(사전 자동 추출은 단계 3).
+
+### `characters.py` 신규 (`CharacterDict`, `entities.py` 대체)
+- 저장 형식 `characters.json` v2: `characters`(id, kind `named`/`unnamed`, label), `mentions`(seq, char, form, type), `chapter_notes`, `chapter_summaries`, `identity_links`(a → b, 공개 seq, 근거 문장), `rejected`. 첫 등장은 저장하지 않고 최소 seq로 계산(파일에 `first_seq`가 있어도 읽지 않음).
+- mention type: `name` / `pronoun` / `description` / `omitted`(form 없음). 불러올 때 없는 인물 ID, 알 수 없는 type, omitted의 form 유무를 검사해 `ValueError`.
+- 조회(모두 cutoff 필수):
+  - `names_known(cutoff)`: 이름 표기 → 인물 ID. 각 이름은 그 표기의 첫 `name` mention seq부터 알려짐.
+  - `recognize(question, cutoff)`: 긴 표기부터 맞추고(최장 일치), 낱말 시작에서 시작해 뒤에 조사·호칭(`이랑`, `한테`, `였`, `씨` 등, 받침 뒤 `이` 포함)만 붙은 경우만 인정. 사람마다 대표 ID 하나를 질문 속 순서로 반환. `find_in_query`는 옛 이름.
+  - `cluster(id, cutoff)`: `seq ≤ cutoff`인 `identity_links`만으로 묶음. `representative`: 링크의 b 쪽(밝혀진 정체). 정하기 어려우면 먼저 나온 named.
+  - `paragraphs_of(ids, cutoff, types)`, `co_paragraphs(ids, cutoff, types, window=1)`(한 사람이 나온 문단에서 나머지 모두가 ±window 안에. `bind` 후에는 장을 넘지 않음. 같은 인물로 밝혀진 ID는 한 사람), `first_seq`(한 명이면 첫 등장, 두 명 이상이면 첫 공동 등장), `mentions_in(seq, ids, cutoff)`.
+  - `notes_of(id, cutoff)`, `chapter_summaries(cutoff)`, `character_options(cutoff)`(인물 행적 탭용: 등장한 인물만, 공개된 정체는 하나로, 등장 문단 수 순).
+  - `display_name(id, cutoff)`: named는 label을 알면 label, 아니면 먼저 알게 된 이름. unnamed는 등장했으면 label(묘사). 등장 전이면 None.
+  - `future_terms(cutoff)`: 첫 name mention이 cutoff 뒤인 표기 + 등장 전 named의 label − 이미 알려진 이름. `bind(corpus)` 후에는 이미 읽은 본문에 글자 그대로 나온 문자열(부사 "우선" 등)은 뺌.
+  - `fingerprint`, `name`, `kind`, `find_in_query`: 기존 `EntityCatalog` 이름 유지.
+- `config.MENTION_TYPES`: 기본 `("name", "pronoun", "description")`, 환경 변수 `SPOILER_RAG_MENTION_TYPES`(쉼표 구분)로 변경. 조회 때마다 읽으므로 테스트에서 바꿀 수 있음.
+
+### 샘플 정답 사전 `data/sample_characters.json` (손으로 작성)
+- 인물 8명(C001 리안 … C008 에일라), mention 100개(문단 30개 전부, 네 type 모두), 장별 노트 29개, 장 요약 8개.
+- 정체 공개: 회색 기사(C005)와 이름 없는 인물 "하벨의 아들"(C007, 묘사로만 등장)이 2권 3장 seq 25에서 카이든(C006)으로 밝혀짐(링크 2개).
+- 묘사로만 나오는 문단: 모르간 영주 "영주"(15·20·28), 하벨 "네 스승"(16) 등. type 필터 테스트에 씀.
+- `data/sample_entities.json`은 삭제.
+
+### 전환
+- `config`: `SPOILER_RAG_ENTITIES` → `SPOILER_RAG_CHARACTERS`, `NovelPaths.auto_entities`/`manual_entities` → `auto_characters`(`data/derived/<작품>/characters.json`)/`manual_characters`, `ENTITIES_PATH` → `CHARACTERS_PATH`. 샘플 소설은 지정이 없으면 `sample_characters.json`을 씀. 기존 `data/derived/<작품>/entities.json`은 읽지 않음.
+- `models.Chunk`: `mentions`·`entity_ids_known_at` 삭제. 인물 등장은 Chunk에 태깅하지 않고 사전에 cutoff를 넘겨 조회.
+- `retriever`: `by_entities` → `by_characters(ids, cutoff, together=False, limit)`(사전 등장·공동 등장 문단을 seq로 원문 문단에 대응), `first_mention` → `first_appearance(ids, cutoff)`, `hybrid(boost_entities=)` → `boost_characters=`(사전 등장 문단에 가산점).
+- `pipeline`: `load_sources`가 `CharacterDict`를 읽고 `bind(corpus)`. 인물 질문에서 인물 스냅샷을 빼고 사전 등장 문단 + 하이브리드. 첫 등장은 두 명이면 첫 공동 등장(추출식 답 "'A'와(과) 'B'는 …에서 처음 함께 나와요."). 질의 로그 `entity_ids` → `character_ids`.
+- `summaries`: 인물 스냅샷(`character_snapshot`, 임시 `R` ID) 제거. 장·권 요약만. 예전 캐시의 스냅샷 레코드는 읽을 때 버림. 사전 지문이 바뀌어 요약 캐시는 자동으로 다시 만들어짐. 요약 프롬프트의 인용 예시 `[C0001]` → `[P0001]`.
+- `verifier`: `EntityCatalog` → `CharacterDict`(`future_terms`). `llm.SYSTEM_PROMPT`에서 `[R0001]` 예시 제거.
+- `prepare`: 옛 사전 추출 단계와 `--compare` 제거. 사전이 있으면 그 경로를, 없으면 "자동 추출은 아직 지원하지 않음"을 출력. `build_summaries`·`cli`·`app`·`scripts/eval_mujeong.py`도 새 경로로.
+- `app`: 사이드바에 "지금까지 등장한 인물 N명"(cutoff 이하만. 전체 인물 수도 단서가 될 수 있어 보여 주지 않음).
+- 삭제: `entities.py`, `entity_extraction.py`, `tests/test_entity_extraction.py`. 단계 3의 `extraction.py`는 옛 추출기의 누적 해시·`processed_chapters`·`rejected`·확인 호출 골격을 재사용한다(`git show f6df120:spoiler_rag/entity_extraction.py`).
+
+### 테스트 (142개)
+- `tests/test_characters.py` 신규 26개: 샘플 사전 정합성(표기가 그 문단 본문에 있음, 노트·요약 seq = 장 끝, 노트·요약에 미래 이름·암시 표현 없음), 이름을 알게 되는 위치, `future_terms`(본문에 이미 나온 글자 제외), 공개 전후 `cluster`·대표 ID, `display_name`, `character_options` 병합, `notes_of`, type 필터·omitted 기본 제외·환경 변수, `co_paragraphs` window·장 경계, 이름 인식(최장 일치, 조사, "세라믹"·"형식적인" 제외, "우선" 한계), 잘못된 사전 거부.
+- 기존 스포일러 테스트를 새 구조로 옮김: 공개 전 연결 차단(공개 전 "카이든"으로는 아무 문단도 안 나옴), 미래 이름 노출 차단, 공개 후 회색 기사 질문이 대표 ID 카이든 하나로 인식되고 공개 전 문단까지 모임, 첫 등장 추출식 답, 관계 질문이 공동 등장 문단을 씀. 요약 테스트에서 스냅샷 테스트를 빼고 "장·권 요약만 생성", "옛 스냅샷 캐시 읽기" 추가.
+- 『무정』 회귀 평가(BM25 단독): 사전이 없어 결과는 단계 1과 같음(근거 적중 ≥ 12/16, 유출 0).
+
 ## v2 단계 1: 문단 임베딩과 Chroma (2026-11-30, `v2` 브랜치)
 
 설계: `CLAUDE.md` §7 단계 1. 중간보고 피드백 2("문자 n-gram을 둘 이유가 약하다")에 따라 벡터 검색을 신경망 임베딩으로 바꾸고, 검색 단위를 문단으로 통일했습니다.

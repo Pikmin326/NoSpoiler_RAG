@@ -3,7 +3,8 @@
 `.env` 또는 환경 변수로 바꿀 수 있다.
 
     SPOILER_RAG_NOVEL=data/novels/내소설.txt   # 사용할 소설 (기본: 샘플 소설). .pdf 파일이나 나뉜 파일이 든 폴더도 된다.
-    SPOILER_RAG_ENTITIES=data/내사전.json      # (선택) 손으로 만든 인물·별칭 사전. 없으면 자동 추출 사전을 쓴다.
+    SPOILER_RAG_CHARACTERS=data/내사전.json    # (선택) 손으로 만든 인물 사전(characters.json 형식). 없으면 자동 추출 사전을 쓴다.
+    SPOILER_RAG_MENTION_TYPES=name,pronoun     # (선택, 평가용) 인물 등장 문단으로 셀 mention type
 
 파생 데이터(자동 추출 사전, 요약 캐시, 임베딩 인덱스)는 작품마다 `data/derived/<소설 파일·폴더 이름>/`에 저장된다.
 신경망 임베딩(Chroma `data/derived/<작품>/chroma/`)에는 `.env`의 `OPENAI_API_KEY`가 필요하다. 없으면 검색은 BM25만으로 동작한다.
@@ -36,12 +37,30 @@ def load_env(path: Path = ENV_PATH) -> None:
 load_env()
 
 SAMPLE_NOVEL_PATH = DATA_DIR / "sample_novel.txt"
-SAMPLE_ENTITIES_PATH = DATA_DIR / "sample_entities.json"  # 손으로 만든 정답 사전 (테스트·자동 추출 비교용)
+SAMPLE_CHARACTERS_PATH = DATA_DIR / "sample_characters.json"  # 샘플 소설의 손으로 만든 정답 인물 사전
 PROGRESS_PATH = DATA_DIR / "progress.json"
 LOG_PATH = DATA_DIR / "logs" / "queries.jsonl"
 USAGE_LOG_PATH = DATA_DIR / "logs" / "usage.jsonl"  # 모든 LLM·임베딩 호출의 토큰 기록
 
 DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
+
+# 인물 사전 mention type (CLAUDE.md §5.1). omitted(생략 주어)는 저장하되 기본 검색에서는 뺀다(§8.3 평가 후 결정).
+ALL_MENTION_TYPES = ("name", "pronoun", "description", "omitted")
+DEFAULT_MENTION_TYPES = ("name", "pronoun", "description")
+
+
+def parse_mention_types(value: str | None) -> tuple[str, ...]:
+    """`SPOILER_RAG_MENTION_TYPES` 값("name,pronoun")을 읽는다. 비어 있으면 기본값."""
+    if not value or not value.strip():
+        return DEFAULT_MENTION_TYPES
+    types = tuple(dict.fromkeys(t.strip() for t in value.split(",") if t.strip()))
+    unknown = [t for t in types if t not in ALL_MENTION_TYPES]
+    if unknown or not types:
+        raise ValueError(f"SPOILER_RAG_MENTION_TYPES에 알 수 없는 type: {unknown} (가능: {', '.join(ALL_MENTION_TYPES)})")
+    return types
+
+
+MENTION_TYPES = parse_mention_types(os.environ.get("SPOILER_RAG_MENTION_TYPES"))
 
 # 100만 토큰당 달러 단가. 최신 가격표를 보고 직접 채운다(값을 지어내지 않는다).
 # None이면 --dry-run이 토큰 수만 보여 주고 비용은 "단가 미입력"으로 표시한다.
@@ -61,14 +80,14 @@ def _resolve(path: str | Path) -> Path:
 class NovelPaths:
     novel: Path
     derived_dir: Path
-    auto_entities: Path  # 자동 추출 사전
-    summaries: Path  # 요약·스냅샷 캐시
-    manual_entities: Path | None  # 손으로 만든 사전 (지정한 경우)
+    auto_characters: Path  # 자동 추출 인물 사전 (characters.json)
+    summaries: Path  # 요약 캐시
+    manual_characters: Path | None  # 손으로 만든 사전 (지정한 경우)
 
     @property
-    def entities(self) -> Path:
-        """실제로 쓸 사전: 손으로 만든 사전을 지정했으면 그것, 아니면 자동 추출 사전."""
-        return self.manual_entities or self.auto_entities
+    def characters(self) -> Path:
+        """실제로 쓸 인물 사전: 손으로 만든 사전을 지정했으면 그것, 아니면 자동 추출 사전."""
+        return self.manual_characters or self.auto_characters
 
     @property
     def chroma_dir(self) -> Path:
@@ -76,22 +95,25 @@ class NovelPaths:
         return self.derived_dir / "chroma"
 
 
-def paths_for(novel: str | Path, manual_entities: str | Path | None = None) -> NovelPaths:
+def paths_for(novel: str | Path, manual_characters: str | Path | None = None) -> NovelPaths:
     novel = _resolve(novel)
     derived = DATA_DIR / "derived" / novel.stem
+    if manual_characters is None and novel == SAMPLE_NOVEL_PATH:
+        # 샘플 소설은 손으로 만든 정답 사전을 기본으로 쓴다.
+        manual_characters = SAMPLE_CHARACTERS_PATH
     return NovelPaths(
         novel=novel,
         derived_dir=derived,
-        auto_entities=derived / "entities.json",
+        auto_characters=derived / "characters.json",
         summaries=derived / "summaries.json",
-        manual_entities=_resolve(manual_entities) if manual_entities else None,
+        manual_characters=_resolve(manual_characters) if manual_characters else None,
     )
 
 
 PATHS = paths_for(
-    os.environ.get("SPOILER_RAG_NOVEL", SAMPLE_NOVEL_PATH),
-    os.environ.get("SPOILER_RAG_ENTITIES") or None,
+    os.environ.get("SPOILER_RAG_NOVEL") or SAMPLE_NOVEL_PATH,
+    os.environ.get("SPOILER_RAG_CHARACTERS") or None,
 )
 NOVEL_PATH = PATHS.novel
-ENTITIES_PATH = PATHS.entities
+CHARACTERS_PATH = PATHS.characters
 SUMMARIES_PATH = PATHS.summaries

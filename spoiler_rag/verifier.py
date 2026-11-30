@@ -10,10 +10,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .entities import EntityCatalog
+from .characters import CharacterDict
 from .models import Chunk
 
-# P: 원문 문단, S: 장 요약, B: 권 요약, R: 인물 스냅샷 (v2에서 N: 인물 노트, G: 구간 요약 추가 예정).
+# P: 원문 문단, S: 장 요약, B: 권 요약 (v2 단계 5에서 N: 인물 노트, G: 구간 요약 추가 예정).
 # 영문 대문자 + 숫자 3~4자리를 모두 인용으로 보고 검사한다. 예전 형식(C0001)을 지어내도 걸린다.
 CITATION = re.compile(r"\[([A-Z]\d{3,4})\]")
 
@@ -44,7 +44,7 @@ def verify(
     evidence: list[Chunk],
     cutoff: int,
     question: str,
-    catalog: EntityCatalog,
+    characters: CharacterDict,
 ) -> Verification:
     issues: list[str] = []
     warnings: list[str] = []
@@ -55,7 +55,7 @@ def verify(
     if unknown:
         issues.append(f"제공되지 않은 근거 ID 인용: {', '.join(unknown)}")
 
-    for term in sorted(catalog.future_terms(cutoff)):
+    for term in sorted(characters.future_terms(cutoff)):
         if term in answer and term not in question:
             issues.append(f"독자가 아직 접하지 않은 이름 언급: {term}")
 

@@ -1,7 +1,7 @@
 """질의 처리 파이프라인.
 
 사용자 질문 + 진행도
-  -> 엔티티 인식(시점 제한) / 질문 유형 라우팅
+  -> 인물 인식(인물 사전, 시점 제한) / 질문 유형 라우팅
   -> 진행도 pre-filter가 걸린 검색 (신경망 임베딩·BM25 채널 + 구조화 조회)
   -> firewall 재검증
   -> 허용된 근거만으로 답변 생성
@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import firewall
 from .corpus import Corpus, load_novel, paragraph_chunks
-from .entities import EntityCatalog
+from .characters import CharacterDict
 from .index import DenseSource
 from .llm import Generator
 from .models import Chunk, Progress, Turn
@@ -44,22 +44,21 @@ class Answer:
 
 def load_sources(
     novel_path: str | Path,
-    entities_path: str | Path | None,
-) -> tuple[Corpus, list[Chunk], EntityCatalog]:
-    """소설과 사전을 읽어 문단 근거(`P0001`…)에 엔티티를 태깅한다. 검색 단위는 문단이다.
+    characters_path: str | Path | None,
+) -> tuple[Corpus, list[Chunk], CharacterDict]:
+    """소설과 인물 사전(`characters.json`)을 읽는다. 검색 단위는 문단(`P0001`…)이다.
 
-    사전 파일이 아직 없으면(자동 추출 전) 빈 사전으로 진행한다. 이때 인물 인식·스냅샷은 동작하지 않지만
+    사전 파일이 아직 없으면(추출 전) 빈 사전으로 진행한다. 이때 인물 인식은 동작하지 않지만
     검색·요약·스포일러 경계는 그대로 동작한다.
     """
-    if entities_path and Path(entities_path).exists():
-        catalog, meta = EntityCatalog.load(entities_path)
+    if characters_path and Path(characters_path).exists():
+        characters = CharacterDict.load(characters_path)
     else:
-        catalog, meta = EntityCatalog([]), {}
+        characters = CharacterDict.empty()
     stem = Path(novel_path).stem
-    corpus = load_novel(novel_path, meta.get("series_id") or stem, meta.get("series_title") or stem)
-    chunks = paragraph_chunks(corpus)
-    catalog.bind(corpus, chunks)
-    return corpus, chunks, catalog
+    corpus = load_novel(novel_path, characters.series_id or stem, characters.series_title or stem)
+    characters.bind(corpus)
+    return corpus, paragraph_chunks(corpus), characters
 
 
 def _topic_josa(word: str) -> str:
@@ -75,7 +74,7 @@ class SpoilerSafeRAG:
         self,
         corpus: Corpus,
         chunks: list[Chunk],
-        catalog: EntityCatalog,
+        characters: CharacterDict,
         generator: Generator | None = None,
         logger: QueryLogger | None = None,
         history_turns: int = 4,
@@ -84,10 +83,10 @@ class SpoilerSafeRAG:
     ):
         self.corpus = corpus
         self.chunks = chunks
-        self.catalog = catalog
+        self.characters = characters
         self.derived = derived or DerivedIndex(corpus.series_id, [])
         dense_index, dense_note = (dense or DenseSource(None)).build(chunks)
-        self.retriever = SpoilerSafeRetriever(chunks, catalog, dense_index, dense_note)
+        self.retriever = SpoilerSafeRetriever(chunks, characters, dense_index, dense_note)
         self.generator = generator
         self.logger = logger or QueryLogger(None)
         self.history_turns = history_turns
@@ -96,7 +95,7 @@ class SpoilerSafeRAG:
     def build(
         cls,
         novel_path: str | Path,
-        entities_path: str | Path,
+        characters_path: str | Path | None,
         generator: Generator | None = None,
         log_path: str | Path | None = None,
         summaries_path: str | Path | None = None,
@@ -106,9 +105,9 @@ class SpoilerSafeRAG:
 
         `dense`가 없거나 임베딩 인덱스에 빠진 문단이 있으면 검색은 BM25만 쓴다(사유는 답변·로그에 남는다).
         """
-        corpus, chunks, catalog = load_sources(novel_path, entities_path)
-        derived = build_in_memory(corpus, chunks, catalog, summaries_path)
-        return cls(corpus, chunks, catalog, generator, QueryLogger(log_path), derived=derived, dense=dense)
+        corpus, chunks, characters = load_sources(novel_path, characters_path)
+        derived = build_in_memory(corpus, chunks, characters, summaries_path)
+        return cls(corpus, chunks, characters, generator, QueryLogger(log_path), derived=derived, dense=dense)
 
     # ---------------------------------------------------------------- progress
 
@@ -122,9 +121,9 @@ class SpoilerSafeRAG:
     def retrieve(
         self, question: str, cutoff: int, trace: RetrievalTrace | None = None
     ) -> tuple[QueryType, list[Chunk], list[str]]:
-        entity_ids = self.catalog.find_in_query(question, cutoff)
-        character_ids = [e for e in entity_ids if self.catalog.kind(e) == "character"]
-        qtype = route(question, entity_ids, character_ids)
+        # 사람마다 대표 ID 하나. 정체가 공개된 인물은 사전 조회에서 묶인다(공개 전에는 별개).
+        character_ids = self.characters.recognize(question, cutoff)
+        qtype = route(question, character_ids, character_ids)
         r = self.retriever
 
         if qtype is QueryType.SUMMARY:
@@ -132,25 +131,22 @@ class SpoilerSafeRAG:
             # 요약이 있으면 요약 + 가장 최근 장면, 없으면 원문 타임라인으로 대체한다.
             candidates = summaries + r.recent(cutoff, 2) if summaries else r.timeline(cutoff)
         elif qtype is QueryType.CHARACTER:
-            snapshots = [s for e in character_ids if (s := self.derived.latest_snapshot(e, cutoff))]
-            candidates = (
-                snapshots
-                + r.by_entities(character_ids, cutoff, limit=8)
-                + r.hybrid(question, cutoff, top_k=4, boost_entities=entity_ids, trace=trace)
+            candidates = r.by_characters(character_ids, cutoff, limit=8) + r.hybrid(
+                question, cutoff, top_k=4, boost_characters=character_ids, trace=trace
             )
         elif qtype is QueryType.RELATION:
-            candidates = r.by_entities(character_ids[:2], cutoff, require_all=True, limit=8) + r.hybrid(
-                question, cutoff, top_k=4, boost_entities=entity_ids, trace=trace
+            candidates = r.by_characters(character_ids[:2], cutoff, together=True, limit=8) + r.hybrid(
+                question, cutoff, top_k=4, boost_characters=character_ids, trace=trace
             )
         elif qtype is QueryType.FIRST_APPEARANCE:
-            first = r.first_mention(entity_ids[0], cutoff)
+            first = r.first_appearance(character_ids[:2], cutoff)
             candidates = ([first] if first else []) + r.hybrid(
-                question, cutoff, top_k=3, boost_entities=entity_ids, trace=trace
+                question, cutoff, top_k=3, boost_characters=character_ids, trace=trace
             )
         else:
-            candidates = r.hybrid(question, cutoff, top_k=6, boost_entities=entity_ids, trace=trace)
+            candidates = r.hybrid(question, cutoff, top_k=6, boost_characters=character_ids, trace=trace)
 
-        return qtype, candidates, entity_ids
+        return qtype, candidates, character_ids
 
     # -------------------------------------------------------------------- ask
 
@@ -163,7 +159,7 @@ class SpoilerSafeRAG:
     ) -> Answer:
         cutoff = progress.current_sequence
         trace = RetrievalTrace()
-        qtype, candidates, entity_ids = self.retrieve(question, cutoff, trace)
+        qtype, candidates, character_ids = self.retrieve(question, cutoff, trace)
 
         # 검색기의 필터만 믿지 않고 최종 후보를 다시 검증한다.
         ranked, blocked = firewall.enforce(candidates, cutoff)
@@ -173,7 +169,7 @@ class SpoilerSafeRAG:
         if not evidence:
             answer = Answer(NEUTRAL_ANSWER, [], qtype, "no_evidence", cutoff)
         elif self.generator is None or not use_llm:
-            answer = self._extractive(question, qtype, ranked, entity_ids, cutoff)
+            answer = self._extractive(question, qtype, ranked, character_ids, cutoff)
         else:
             # 진행도를 뒤로 돌렸을 때 이후 범위에서 생성된 대화는 컨텍스트에서 제외한다.
             safe_history = [t for t in (history or []) if t.cutoff <= cutoff][-self.history_turns :]
@@ -182,7 +178,7 @@ class SpoilerSafeRAG:
             except firewall.SpoilerLeakError:
                 raise
             except Exception as exc:  # 네트워크·인증 오류 등은 검색 결과 표시로 대체
-                answer = self._extractive(question, qtype, ranked, entity_ids, cutoff)
+                answer = self._extractive(question, qtype, ranked, character_ids, cutoff)
                 answer.note = f"Claude 호출 실패({exc.__class__.__name__}): {exc}"
 
         answer.blocked_ids = [c.chunk_id for c in blocked]
@@ -196,7 +192,7 @@ class SpoilerSafeRAG:
                 "cutoff": cutoff,
                 "question": question,
                 "query_type": qtype.value,
-                "entity_ids": entity_ids,
+                "character_ids": character_ids,
                 "evidence_ids": [c.chunk_id for c in answer.evidence],
                 "blocked_ids": answer.blocked_ids,
                 "mode": answer.mode,
@@ -228,7 +224,7 @@ class SpoilerSafeRAG:
                 history=history,
                 feedback=feedback,
             )
-            verification = verify(draft, evidence, cutoff, question, self.catalog)
+            verification = verify(draft, evidence, cutoff, question, self.characters)
             if verification.passed:
                 return Answer(draft, evidence, qtype, "llm", cutoff, verification)
             feedback = "; ".join(verification.issues)
@@ -247,16 +243,21 @@ class SpoilerSafeRAG:
         question: str,
         qtype: QueryType,
         evidence: list[Chunk],
-        entity_ids: list[str],
+        character_ids: list[str],
         cutoff: int,
     ) -> Answer:
-        if qtype is QueryType.FIRST_APPEARANCE and entity_ids:
-            # 정식 이름이 아직 공개 전일 수 있으므로 이 시점에 독자가 아는 이름으로 부른다.
-            name = self.catalog.display_name(entity_ids[0], cutoff)
-            first = self.retriever.first_mention(entity_ids[0], cutoff)
-            if first and name:
-                text = f"'{name}'{_topic_josa(name)} {first.location_label}에서 처음 언급돼요. [{first.chunk_id}]"
-                return Answer(text, [first], qtype, "extractive", cutoff)
+        if qtype is QueryType.FIRST_APPEARANCE and character_ids:
+            # 이 시점에 독자가 아는 이름으로 부른다 (정체 공개 전이면 공개 전 이름).
+            ids = character_ids[:2]
+            names = [n for i in ids if (n := self.characters.display_name(i, cutoff))]
+            first = self.retriever.first_appearance(ids, cutoff)
+            if first and len(names) == len(ids):
+                if len(names) == 1:
+                    where = f"'{names[0]}'{_topic_josa(names[0])} {first.location_label}에서 처음 언급돼요."
+                else:
+                    pair = f"'{names[0]}'와(과) '{names[1]}'{_topic_josa(names[1])}"
+                    where = f"{pair} {first.location_label}에서 처음 함께 나와요."
+                return Answer(f"{where} [{first.chunk_id}]", [first], qtype, "extractive", cutoff)
 
         lines = ["Claude가 연결되지 않아 검색된 근거 문단을 그대로 보여드려요.", ""]
         limit = len(evidence) if qtype is QueryType.SUMMARY else 4

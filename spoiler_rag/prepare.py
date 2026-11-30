@@ -1,15 +1,16 @@
-"""소설 하나를 질의 가능한 상태로 준비한다: 구조 인식 → 신경망 임베딩 → 인물·별칭 사전 자동 추출 → 요약·스냅샷 생성.
+"""소설 하나를 질의 가능한 상태로 준비한다: 구조 인식 → 신경망 임베딩 → (인물 사전) → 요약 생성.
 
     python -m spoiler_rag.prepare                                  # .env의 SPOILER_RAG_NOVEL(기본: 샘플 소설)
     python -m spoiler_rag.prepare --dry-run                        # API를 부르지 않고 예상 토큰·비용만 출력
     python -m spoiler_rag.prepare --embed                          # 문단 임베딩 인덱스(Chroma) 생성 (OpenAI, 비용 발생)
     python -m spoiler_rag.prepare --novel data/novels/내소설.txt    # 다른 소설
     python -m spoiler_rag.prepare --novel data/novels/mujeong --no-llm  # 나뉜 파일(PDF·txt)이 든 폴더, 구조만 확인
-    python -m spoiler_rag.prepare --compare data/sample_entities.json   # 자동 사전을 정답 사전과 비교
     python -m spoiler_rag.prepare --rebuild                        # 사전·요약·임베딩을 처음부터 다시
 
 이미 처리한 부분은 건너뛰므로 여러 번 실행해도 된다(run_app.bat이 앱 시작 전에 매번 실행한다).
-Claude 인증 정보가 없으면 사전 추출은 건너뛰고 요약은 추출식으로 만든다.
+Claude 인증 정보가 없으면 요약은 추출식으로 만든다.
+인물 사전(`characters.json`) 자동 추출은 v2 단계 3에서 이 명령에 다시 붙는다. 그전에는 손으로 만든 사전
+(`SPOILER_RAG_CHARACTERS`, 샘플 소설은 `data/sample_characters.json`)만 쓴다.
 임베딩은 비용이 드는 단계라 `--embed`를 붙였을 때만 API를 부른다. 캐시가 없으면 앱은 BM25만으로 검색한다.
 """
 
@@ -21,8 +22,6 @@ import sys
 from .build_summaries import build_summaries
 from .config import DEFAULT_EMBEDDING_MODEL, PATHS, USAGE_LOG_PATH, NovelPaths, paths_for
 from .corpus import Corpus, load_novel, paragraph_chunks
-from .entities import EntityCatalog
-from .entity_extraction import EntityExtractionBuilder, compare_catalogs, try_create_extractor
 from .embeddings import try_create_openai_embedder
 from .index import DenseIndex, UnsafeIndexPathError, check_index_path
 from .llm import DEFAULT_MODEL
@@ -123,91 +122,19 @@ def embed_corpus(corpus: Corpus, paths: NovelPaths, model: str, run: bool, dry_r
     return True
 
 
-def extract_entities(paths: NovelPaths, model: str, rebuild: bool) -> bool:
-    """자동 사전을 만든다(이어서 하기 지원). 성공적으로 끝까지 처리했으면 True."""
-    extractor, reason = try_create_extractor(model)
-    if extractor is None:
-        print(f"[건너뜀] 인물·별칭 사전 자동 추출에는 Claude가 필요합니다: {reason}")
-        print("        사전 없이도 검색·요약은 동작하지만, 인물 인식과 인물 스냅샷은 비활성화됩니다.")
-        return False
-
-    corpus = load_novel(paths.novel, paths.novel.stem, paths.novel.stem)
-    builder = (
-        EntityExtractionBuilder(corpus, extractor)
-        if rebuild
-        else EntityExtractionBuilder.load(corpus, extractor, paths.auto_entities)
-    )
-    if builder.restarted:
-        print("[알림] 원문 또는 추출 프롬프트가 바뀌어 사전을 처음부터 다시 만듭니다.")
-    print(f"사전 추출: {extractor.model} · 이미 처리한 장 {len(builder.processed)}/{len(corpus.chapters)}")
-
-    def on_chapter(label: str, b: EntityExtractionBuilder) -> None:
-        b.save(paths.auto_entities)
-        print(f"  {label} 완료 · 대상 {len(b.entities)}개 · 버린 항목 누적 {len(b.rejected)}개")
-
-    report = builder.run(on_chapter=on_chapter)
-    builder.save(paths.auto_entities)
-    print(
-        f"사전 완료: 처리 {report.processed}장 · 건너뜀 {report.skipped}장 · 새 대상 {report.added_entities}개 · "
-        f"새 별칭 {report.added_aliases}개 · 정체 공개 {report.reveals}건 · 버림 {report.rejected}건"
-    )
-    if report.error:
-        print(f"[중단] {report.error}\n       다시 실행하면 이 장부터 이어서 진행합니다.")
-        return False
-    for e in builder.entities.values():
-        aliases = ", ".join(
-            f"{t}({b}권 {c}장~)" if (b, c) != e.first_seen else t for t, (b, c) in e.aliases.items()
-        )
-        print(f"  - {e.entity_id}: {aliases}")
-    return True
-
-
-def print_comparison(paths: NovelPaths, reference_path: str) -> None:
-    ref_catalog, _ = EntityCatalog.load(reference_path)
-    auto_catalog, _ = EntityCatalog.load(paths.auto_entities)
-    corpus = load_novel(paths.novel, paths.novel.stem)
-    chunks = paragraph_chunks(corpus)
-    ref_catalog.bind(corpus, chunks)
-    auto_catalog.bind(corpus, chunks)
-    cmp = compare_catalogs(auto_catalog, ref_catalog)
-
-    print(f"\n[비교] 자동 사전 vs {reference_path}  (숫자는 연결을 알게 되는 sequence)")
-    sections = [
-        ("일치", cmp.matched),
-        ("더 늦게 연결 (안전, 그 사이 정보가 적음)", cmp.later),
-        ("연결 안 함 (안전, 정보가 적음)", cmp.missing),
-        ("더 이르게 연결 (스포일러 위험)", cmp.earlier),
-        ("정답에 없는 연결 (확인 필요)", cmp.extra),
-        ("정답에만 있는 이름", cmp.names_missing),
-        ("자동에만 있는 이름", cmp.names_extra),
-    ]
-    for title, items in sections:
-        print(f"  {title}: {len(items)}")
-        for it in items:
-            print(f"    · {it}")
-    if cmp.earlier:
-        verdict = f"스포일러 위험: 정답보다 이른 연결 {len(cmp.earlier)}건"
-    elif cmp.extra:
-        verdict = f"이른 연결 없음. 정답에 없는 연결 {len(cmp.extra)}건은 본문에 실제로 있는 표현인지 확인하세요"
-    else:
-        verdict = "이른 연결·정답에 없는 연결 없음"
-    print("  판정:", verdict)
-
-
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
-    p = argparse.ArgumentParser(description="소설 준비: 사전 자동 추출 + 요약 생성")
+    p = argparse.ArgumentParser(description="소설 준비: 구조 인식 + 문단 임베딩 + 요약 생성")
     p.add_argument("--novel", help="소설 파일(.txt/.pdf) 또는 나뉜 파일이 든 폴더 (기본: .env의 SPOILER_RAG_NOVEL 또는 샘플)")
     p.add_argument("--model", default=DEFAULT_MODEL)
     p.add_argument("--embedding-model", default=DEFAULT_EMBEDDING_MODEL)
     p.add_argument("--embed", action="store_true", help="문단 임베딩 인덱스(Chroma)를 만든다 (OpenAI API, 비용 발생)")
     p.add_argument("--dry-run", action="store_true", help="API를 부르지 않고 예상 토큰·비용만 출력")
-    p.add_argument("--no-llm", action="store_true", help="Claude를 쓰지 않음 (사전 추출 생략, 요약은 추출식)")
-    p.add_argument("--rebuild", action="store_true", help="사전·요약·임베딩을 처음부터 다시 생성")
-    p.add_argument("--compare", metavar="JSON", help="자동 사전을 이 정답 사전과 비교해 출력")
+    p.add_argument("--no-llm", action="store_true", help="Claude를 쓰지 않음 (요약은 추출식)")
+    p.add_argument("--rebuild", action="store_true", help="요약·임베딩을 처음부터 다시 생성")
     args = p.parse_args()
 
-    paths = paths_for(args.novel, PATHS.manual_entities) if args.novel else PATHS
+    paths = paths_for(args.novel, PATHS.manual_characters) if args.novel else PATHS
     if not paths.novel.exists():
         sys.exit(f"소설 파일이나 폴더가 없습니다: {paths.novel}")
 
@@ -224,18 +151,13 @@ def main() -> None:
         print("[사전·요약] --dry-run: 이 단계는 건너뜁니다 (Claude 호출·캐시 저장 없음).")
         return
 
-    # 2) 인물·별칭 사전
-    if paths.manual_entities:
-        print(f"[사전] 지정된 사전을 사용합니다: {paths.manual_entities} (자동 추출 생략)")
-    elif args.no_llm:
-        print("[사전] --no-llm: 자동 추출을 건너뜁니다.")
+    # 2) 인물 사전 (자동 추출은 v2 단계 3에서 추가)
+    if paths.characters.exists():
+        print(f"[사전] 인물 사전을 사용합니다: {paths.characters}")
     else:
-        extract_entities(paths, args.model, args.rebuild)
+        print("[사전] 인물 사전이 없습니다. 자동 추출은 아직 지원하지 않습니다(개편 중). 검색·요약은 사전 없이도 동작합니다.")
 
-    if args.compare and paths.auto_entities.exists():
-        print_comparison(paths, args.compare)
-
-    # 3) 요약·스냅샷 (사전이 바뀌었으면 사전 지문이 달라져 자동으로 다시 만든다)
+    # 3) 요약 (사전이 바뀌었으면 사전 지문이 달라져 자동으로 다시 만든다)
     print()
     summarizer: Summarizer = ExtractiveSummarizer()
     if not args.no_llm:
@@ -244,8 +166,8 @@ def main() -> None:
             print(f"[알림] 요약은 추출식으로 만듭니다: {reason}")
         else:
             summarizer = created
-    entities = paths.entities if paths.entities.exists() else None
-    build_summaries(paths.novel, entities, paths.summaries, summarizer, args.rebuild)
+    characters = paths.characters if paths.characters.exists() else None
+    build_summaries(paths.novel, characters, paths.summaries, summarizer, args.rebuild)
     print("\n준비 완료. 앱 실행: run_app.bat 또는 .\\.conda\\python.exe -m streamlit run app.py")
     if paths.novel != PATHS.novel:
         print(f"[참고] 앱에서 이 소설을 쓰려면 .env에 SPOILER_RAG_NOVEL={paths.novel} 를 적으세요.")

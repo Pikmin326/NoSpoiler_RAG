@@ -113,7 +113,7 @@ def evaluate(use_llm: bool = False, model: str | None = None, dense: bool = Fals
 
     rag = SpoilerSafeRAG.build(
         NOVEL,
-        DERIVED / "entities.json",
+        DERIVED / "characters.json",  # 사전 추출(단계 3) 전에는 없어서 빈 사전으로 동작한다
         generator=generator,
         summaries_path=DERIVED / "summaries.json",
         dense=dense_source,
