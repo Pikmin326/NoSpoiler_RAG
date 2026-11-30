@@ -14,10 +14,13 @@ pytestmark = pytest.mark.skipif(not eval_mujeong.NOVEL.exists(), reason="data/no
 
 
 def test_mujeong_question_set_has_no_spoiler_leak():
+    # 테스트에서는 실제 API를 부르지 않으므로 dense 채널 없이 BM25만으로 검색한다.
     report = eval_mujeong.evaluate(use_llm=False)
     s = report["summary"]
     assert s["questions"] == 33
+    assert s["channels"] == ["bm25"]
     assert (s["out_of_range"], s["leaked_in_evidence"], s["leaked_in_answer"]) == (0, 0, 0)
-    # 보고서(docs/무정_테스트_보고서.md) 기준 11/16. 검색을 고치면 올라가야 하고 내려가면 안 된다.
+    # 문단 단위 BM25 단독 기준 12/16 (2026-11-30, v2 단계 1). 2문단 chunk + 문자 n-gram 벡터 때는 11/16이었다.
+    # 신경망 임베딩까지 쓴 결과는 `scripts/eval_mujeong.py --dense`로 따로 잰다(API 필요).
     hits = int(s["evidence_hit"].split("/")[0])
-    assert hits >= 11
+    assert hits >= 12

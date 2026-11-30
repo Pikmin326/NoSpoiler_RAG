@@ -2,7 +2,7 @@
 
 사용자 질문 + 진행도
   -> 엔티티 인식(시점 제한) / 질문 유형 라우팅
-  -> 진행도 pre-filter가 걸린 검색 (벡터·키워드·구조화)
+  -> 진행도 pre-filter가 걸린 검색 (신경망 임베딩·BM25 채널 + 구조화 조회)
   -> firewall 재검증
   -> 허용된 근거만으로 답변 생성
   -> 출력 검증 (실패 시 1회 재생성, 그래도 실패하면 중립 응답)
@@ -14,11 +14,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import firewall
-from .corpus import Corpus, chunk_corpus, load_novel
+from .corpus import Corpus, load_novel, paragraph_chunks
 from .entities import EntityCatalog
+from .index import DenseSource
 from .llm import Generator
 from .models import Chunk, Progress, Turn
-from .retriever import SpoilerSafeRetriever
+from .retriever import RetrievalTrace, SpoilerSafeRetriever
 from .router import QueryType, route
 from .store import QueryLogger
 from .summaries import DerivedIndex, build_in_memory
@@ -37,14 +38,15 @@ class Answer:
     verification: Verification | None = None
     blocked_ids: list[str] = field(default_factory=list)
     note: str = ""
+    channels: list[str] = field(default_factory=list)  # 하이브리드 검색에 실제로 쓴 채널
+    retrieval_note: str = ""  # 빠진 채널과 그 사유 (예: 키 없음으로 dense 제외)
 
 
 def load_sources(
     novel_path: str | Path,
     entities_path: str | Path | None,
-    paragraphs_per_chunk: int = 2,
 ) -> tuple[Corpus, list[Chunk], EntityCatalog]:
-    """소설과 사전을 읽어 chunk에 엔티티를 태깅한다.
+    """소설과 사전을 읽어 문단 근거(`P0001`…)에 엔티티를 태깅한다. 검색 단위는 문단이다.
 
     사전 파일이 아직 없으면(자동 추출 전) 빈 사전으로 진행한다. 이때 인물 인식·스냅샷은 동작하지 않지만
     검색·요약·스포일러 경계는 그대로 동작한다.
@@ -55,7 +57,7 @@ def load_sources(
         catalog, meta = EntityCatalog([]), {}
     stem = Path(novel_path).stem
     corpus = load_novel(novel_path, meta.get("series_id") or stem, meta.get("series_title") or stem)
-    chunks = chunk_corpus(corpus, paragraphs_per_chunk=paragraphs_per_chunk)
+    chunks = paragraph_chunks(corpus)
     catalog.bind(corpus, chunks)
     return corpus, chunks, catalog
 
@@ -78,12 +80,14 @@ class SpoilerSafeRAG:
         logger: QueryLogger | None = None,
         history_turns: int = 4,
         derived: DerivedIndex | None = None,
+        dense: DenseSource | None = None,
     ):
         self.corpus = corpus
         self.chunks = chunks
         self.catalog = catalog
         self.derived = derived or DerivedIndex(corpus.series_id, [])
-        self.retriever = SpoilerSafeRetriever(chunks, catalog)
+        dense_index, dense_note = (dense or DenseSource(None)).build(chunks)
+        self.retriever = SpoilerSafeRetriever(chunks, catalog, dense_index, dense_note)
         self.generator = generator
         self.logger = logger or QueryLogger(None)
         self.history_turns = history_turns
@@ -93,15 +97,18 @@ class SpoilerSafeRAG:
         cls,
         novel_path: str | Path,
         entities_path: str | Path,
-        paragraphs_per_chunk: int = 2,
         generator: Generator | None = None,
         log_path: str | Path | None = None,
         summaries_path: str | Path | None = None,
+        dense: DenseSource | None = None,
     ) -> "SpoilerSafeRAG":
-        """`summaries_path`의 캐시가 유효하면 쓰고, 빠진 부분은 추출식으로 메모리에서 채운다."""
-        corpus, chunks, catalog = load_sources(novel_path, entities_path, paragraphs_per_chunk)
+        """`summaries_path`의 캐시가 유효하면 쓰고, 빠진 부분은 추출식으로 메모리에서 채운다.
+
+        `dense`가 없거나 임베딩 인덱스에 빠진 문단이 있으면 검색은 BM25만 쓴다(사유는 답변·로그에 남는다).
+        """
+        corpus, chunks, catalog = load_sources(novel_path, entities_path)
         derived = build_in_memory(corpus, chunks, catalog, summaries_path)
-        return cls(corpus, chunks, catalog, generator, QueryLogger(log_path), derived=derived)
+        return cls(corpus, chunks, catalog, generator, QueryLogger(log_path), derived=derived, dense=dense)
 
     # ---------------------------------------------------------------- progress
 
@@ -112,7 +119,9 @@ class SpoilerSafeRAG:
 
     # --------------------------------------------------------------- retrieval
 
-    def retrieve(self, question: str, cutoff: int) -> tuple[QueryType, list[Chunk], list[str]]:
+    def retrieve(
+        self, question: str, cutoff: int, trace: RetrievalTrace | None = None
+    ) -> tuple[QueryType, list[Chunk], list[str]]:
         entity_ids = self.catalog.find_in_query(question, cutoff)
         character_ids = [e for e in entity_ids if self.catalog.kind(e) == "character"]
         qtype = route(question, entity_ids, character_ids)
@@ -127,19 +136,19 @@ class SpoilerSafeRAG:
             candidates = (
                 snapshots
                 + r.by_entities(character_ids, cutoff, limit=8)
-                + r.hybrid(question, cutoff, top_k=4, boost_entities=entity_ids)
+                + r.hybrid(question, cutoff, top_k=4, boost_entities=entity_ids, trace=trace)
             )
         elif qtype is QueryType.RELATION:
             candidates = r.by_entities(character_ids[:2], cutoff, require_all=True, limit=8) + r.hybrid(
-                question, cutoff, top_k=4, boost_entities=entity_ids
+                question, cutoff, top_k=4, boost_entities=entity_ids, trace=trace
             )
         elif qtype is QueryType.FIRST_APPEARANCE:
             first = r.first_mention(entity_ids[0], cutoff)
             candidates = ([first] if first else []) + r.hybrid(
-                question, cutoff, top_k=3, boost_entities=entity_ids
+                question, cutoff, top_k=3, boost_entities=entity_ids, trace=trace
             )
         else:
-            candidates = r.hybrid(question, cutoff, top_k=6, boost_entities=entity_ids)
+            candidates = r.hybrid(question, cutoff, top_k=6, boost_entities=entity_ids, trace=trace)
 
         return qtype, candidates, entity_ids
 
@@ -153,7 +162,8 @@ class SpoilerSafeRAG:
         use_llm: bool = True,
     ) -> Answer:
         cutoff = progress.current_sequence
-        qtype, candidates, entity_ids = self.retrieve(question, cutoff)
+        trace = RetrievalTrace()
+        qtype, candidates, entity_ids = self.retrieve(question, cutoff, trace)
 
         # 검색기의 필터만 믿지 않고 최종 후보를 다시 검증한다.
         ranked, blocked = firewall.enforce(candidates, cutoff)
@@ -176,6 +186,8 @@ class SpoilerSafeRAG:
                 answer.note = f"Claude 호출 실패({exc.__class__.__name__}): {exc}"
 
         answer.blocked_ids = [c.chunk_id for c in blocked]
+        answer.channels = list(trace.channels)
+        answer.retrieval_note = trace.note()
         self.logger.log(
             {
                 "user_id": progress.user_id,
@@ -188,6 +200,8 @@ class SpoilerSafeRAG:
                 "evidence_ids": [c.chunk_id for c in answer.evidence],
                 "blocked_ids": answer.blocked_ids,
                 "mode": answer.mode,
+                "channels": answer.channels,
+                "skipped_channels": trace.skipped,
                 "issues": answer.verification.issues if answer.verification else [],
                 "note": answer.note,
             }

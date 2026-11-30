@@ -210,3 +210,24 @@ def chunk_corpus(corpus: Corpus, paragraphs_per_chunk: int = 2, overlap: int = 0
             if i + paragraphs_per_chunk >= len(paras):
                 break
     return chunks
+
+
+def paragraph_id(sequence: int) -> str:
+    """원문 문단의 근거 ID: `P` + seq 4자리 (예: P0123)."""
+    return f"P{sequence:04d}"
+
+
+def paragraph_chunks(corpus: Corpus) -> list[Chunk]:
+    """검색 단위인 문단을 근거 레코드로 만든다. 문단 하나가 근거 하나이고, 위치는 그 문단의 seq다."""
+    return [
+        Chunk(
+            chunk_id=paragraph_id(p.sequence),
+            text=p.text,
+            series_id=corpus.series_id,
+            book_number=p.book_number,
+            chapter_number=p.chapter_number,
+            sequence_start=p.sequence,
+            sequence_end=p.sequence,
+        )
+        for p in corpus.paragraphs
+    ]

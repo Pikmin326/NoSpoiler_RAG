@@ -355,7 +355,13 @@ B → C 차이가 교수님 지적 4의 직접 근거.
 
 ## 현재 상태 (세션마다 갱신)
 - [x] 단계 0: v2 설계 확정, CLAUDE.md 교체 (2026-11-26). 기존 CLAUDE.md는 `docs/archive/CLAUDE_2026-10-21.md`
-- [ ] 단계 1 문단 임베딩과 Chroma
+- [~] 단계 1 문단 임베딩과 Chroma — **코드·테스트 완료, 커밋됨 (2026-11-30). 『무정』 실측만 남음**
+  - 구현: `embeddings.py`, `index.py`(`DenseIndex` Chroma + 문단 `BM25Index`, `DenseSource`), `corpus.paragraph_chunks`(근거 ID `P0123`), `retriever` 채널(`channel_results`, `RetrievalTrace`), `usage.py`, `prepare --dry-run`/`--embed`(비용 실행은 `--embed`일 때만), `eval_mujeong.py --dense`, python-dotenv, 앱 검색 방식 표시. n-gram 삭제. 테스트 134개 통과. 상세는 CHANGELOG.
+  - 임시 조치: 인물 스냅샷 ID `P` → `R`(문단 ID와 충돌 방지, 단계 2에서 스냅샷 제거 시 함께 정리). verifier `CITATION`은 `[A-Z]\d{3,4}` 전체를 검사.
+  - 테스트용 Chroma는 임시 디렉터리 PersistentClient(EphemeralClient는 1.5.8에서 컬렉션이 쌓이면 `Error finding id`).
+  - 수치: 『무정』 문단 1,672개·321,564자 → 어림 약 37만 토큰. 문단 BM25 단독 근거 적중 12/16(F1·F4·F10·R2 실패). F10은 라우터 문제(단계 4).
+  - **남은 일:** 사용자가 `.env`에 `OPENAI_API_KEY` 추가(+ `config.PRICES_USD_PER_MTOK` 단가 입력 선택) → dry-run 수치로 승인 → `.\.conda\python.exe -m spoiler_rag.prepare --novel data/novels/무정 --embed` → `.\.conda\python.exe scripts\eval_mujeong.py --dense`로 F1~F12 근거 적중 확인(특히 F9·F12) → CHANGELOG·여기 기록 → 체크.
+  - 단계 5로 미룬 것: 근거에 같은 장 ±1문단 붙이기(§5.3), 근거별 채널 출처 기록. Claude 호출의 토큰 기록은 단계 3 추출기부터 `UsageLogger`를 붙인다.
 - [ ] 단계 2 인물 사전 데이터 모델
 - [ ] 단계 3 사전 추출
 - [ ] 단계 4 질문 유형 판별
@@ -364,4 +370,4 @@ B → C 차이가 교수님 지적 4의 직접 근거.
 - [ ] 단계 7 평가
 - [ ] 논문
 
-다음 세션 시작점: **단계 1.**
+다음 세션 시작점: **단계 1 마무리(『무정』 임베딩 실측, 키·승인 필요) → 단계 2.** 단계 2는 API가 필요 없어 키를 기다리는 동안 먼저 해도 된다.

@@ -13,8 +13,9 @@ from dataclasses import dataclass, field
 from .entities import EntityCatalog
 from .models import Chunk
 
-# C: 원문 chunk, S: 장 요약, B: 권 요약, P: 인물 스냅샷
-CITATION = re.compile(r"\[([CSBP]\d{4})\]")
+# P: 원문 문단, S: 장 요약, B: 권 요약, R: 인물 스냅샷 (v2에서 N: 인물 노트, G: 구간 요약 추가 예정).
+# 영문 대문자 + 숫자 3~4자리를 모두 인용으로 보고 검사한다. 예전 형식(C0001)을 지어내도 걸린다.
+CITATION = re.compile(r"\[([A-Z]\d{3,4})\]")
 
 META_SPOILER_PHRASES = (
     "나중에 밝혀",

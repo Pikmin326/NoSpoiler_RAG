@@ -2,6 +2,60 @@
 
 README 최상단에는 구조적 요점만 적고, 상세한 변경 내용은 이 파일에 적습니다.
 
+## v2 단계 1: 문단 임베딩과 Chroma (2026-11-30, `v2` 브랜치)
+
+설계: `CLAUDE.md` §7 단계 1. 중간보고 피드백 2("문자 n-gram을 둘 이유가 약하다")에 따라 벡터 검색을 신경망 임베딩으로 바꾸고, 검색 단위를 문단으로 통일했습니다.
+
+### 검색 단위 = 문단
+- `corpus.paragraph_chunks(corpus)`: 문단 하나가 근거 하나. ID는 `P` + seq 4자리(`P0123`, `corpus.paragraph_id`). `pipeline.load_sources`가 이것을 쓰고, `paragraphs_per_chunk` 인자는 없앴습니다(`chunk_corpus`는 요약 테스트용으로 남김).
+- 인물 스냅샷 ID 접두사 `P` → `R` (문단 ID와 겹치지 않게. 스냅샷은 단계 2에서 제거).
+- `verifier.CITATION`을 `[영문 대문자 + 숫자 3~4자리]` 전체로 넓힘. 제공하지 않은 ID는 예전 형식(`C0001`)이라도 걸림. `llm.SYSTEM_PROMPT`의 ID 예시도 `[P0001]`, `[R0001]`로.
+- 요약 캐시는 원문 누적 해시가 바뀌어 자동으로 다시 만들어집니다(기존 `summaries.json`의 `C` 인용은 쓰이지 않음).
+
+### 임베딩 (`embeddings.py` 신규)
+- `Embedder` 프로토콜: `embed_texts(list[str]) -> np.ndarray`, 행마다 L2 정규화.
+- `OpenAIEmbedder`: `text-embedding-3-small`, 100개씩 요청, 응답을 `index`로 다시 정렬. 408·409·429·5xx·연결 오류는 지수 백오프(1, 2, 4…초, 기본 5회)로 재시도하고 인증·요청 오류는 바로 실패. SDK 자체 재시도는 끔. 빈 문자열은 공백으로 바꿔 보냄. 호출마다 토큰을 `UsageLogger`에 기록.
+- `FakeEmbedder`: 테스트용. 낱말마다 crc32 씨앗의 고정 난수 벡터를 더해 결정적이고, 낱말이 겹치면 유사도가 높음.
+- `try_create_openai_embedder`: `OPENAI_API_KEY`가 없으면 `(None, 사유)`.
+
+### 인덱스 (`index.py`)
+- 제거: `CharNgramTfidfEmbedder`, `VectorIndex`, `_PositionalIndex`, `text.char_ngrams`.
+- `DenseIndex`: 작품별 Chroma PersistentClient(`data/derived/<작품>/chroma/`), 컬렉션 `paragraphs`(`hnsw:space=cosine`, 컬렉션 메타데이터에 `embedding_model`). 임베딩은 우리 임베더로 계산해 넣음(Chroma 기본 임베딩 함수 안 씀). 텔레메트리 끔.
+  - 문단 메타데이터: `seq`, `book`, `chapter`, `text_hash`.
+  - `sync`: `text_hash`가 다른 문단만 다시 임베딩, 원문에서 사라진 문단 삭제, 500개마다 기록(중간에 멈춰도 남음).
+  - `search(query_vec, cutoff, k)`: `where={"seq": {"$lte": cutoff}}` pre-filter. 허용 문단이 k보다 적으면 그만큼만 돌려줌.
+  - `vectors(ids)`: 저장된 문단 벡터(단계 5 사전 채널용). `embed_query`: 질문 임베딩 메모리 LRU 캐시(512개).
+  - 컬렉션 모델이 다르면 비우고 새로 만듦. `path=None`(테스트)은 프로세스 종료 때 지우는 임시 디렉터리. chromadb 1.5.8의 EphemeralClient는 컬렉션이 여러 개 쌓이면 앞 컬렉션 질의가 `Error finding id`로 실패해서 쓰지 않음.
+- `DenseSource`: 앱(`DenseSource.openai`)은 인덱스가 없거나 빠진 문단이 하나라도 있으면 dense를 쓰지 않고 사유를 남김(몰래 전체 임베딩하지 않고, 빈 디렉터리도 만들지 않음). 테스트는 `embed_missing=True`.
+- `BM25Index`: 문단 단위. 허용 범위 안에서만 문서 빈도·평균 길이 계산(기존과 같음).
+
+### 검색기·파이프라인
+- `retriever.hybrid`를 채널 방식으로: `channel_results`가 채널(`dense`, `bm25`)별 top 20 문단 순위를 만들고 RRF로 합침. dense 결과는 원문 문단으로 바꾼 뒤 seq ≤ cutoff를 다시 확인. 엔티티 가산점은 그대로.
+- dense를 못 쓰거나(키·인덱스 없음) 질문 임베딩이 실패하면 그 채널만 빼고 `RetrievalTrace.skipped`에 사유를 남김.
+- `Answer.channels`, `Answer.retrieval_note` 추가. 질의 로그에 `channels`, `skipped_channels`.
+- `SpoilerSafeRAG.build(..., dense=DenseSource)`. 기본값은 dense 없음(BM25만).
+
+### 준비·비용 통제 (§9)
+- `prepare`: 구조 인식 다음에 임베딩 단계. 문단 수, 재사용 수, 예상 글자·토큰·비용 출력.
+  - `--embed`를 붙였을 때만 API를 부름(불변 규칙 10). `run_app.bat`이 매번 `prepare`를 실행해도 비용이 나가지 않음.
+  - `--dry-run`: API 호출 없음, 사전·요약 단계도 건너뜀, Chroma 디렉터리도 만들지 않음.
+  - `--embedding-model`, `--rebuild`(인덱스 초기화 포함).
+- `usage.py` 신규: `UsageLogger`(`data/logs/usage.jsonl`), 글자 수 기반 토큰 어림(ASCII 0.3, 그 외 1.5토큰/글자, 넉넉한 쪽), 단가 기반 비용 계산.
+- `config.py`: `DEFAULT_EMBEDDING_MODEL`, `USAGE_LOG_PATH`, `PRICES_USD_PER_MTOK`(단가는 비워 둠, 사용자가 입력), `NovelPaths.chroma_dir`. `.env` 읽기를 python-dotenv로(기존과 같이 이미 있는 환경 변수는 덮어쓰지 않고 빈 값은 무시).
+- 『무정』 dry-run: 문단 1,672개, 321,564자 → 어림 약 37만 토큰.
+
+### 앱·평가
+- 앱 사이드바에 검색 방식(신경망 임베딩 + BM25 / BM25)과 임베딩이 꺼진 사유. 답변마다 쓴 채널.
+- `scripts/eval_mujeong.py --dense`: Chroma 인덱스와 키로 dense 채널까지 평가. 결과 `eval_mujeong_extractive_dense.json`.
+- 문단 단위 BM25 단독 근거 적중 **12/16**(2문단 chunk + n-gram 벡터 때 11/16). F6·F12가 새로 적중, F1·F4·F10·R2는 여전히 실패. `tests/test_mujeong_eval.py` 하한을 12로.
+
+### 의존성·설정
+- `requirements.txt`에 `openai`, `chromadb==1.5.8`, `python-dotenv`, `numpy`. `.env.example`에 `OPENAI_API_KEY`.
+
+### 테스트 (134개 통과)
+- `tests/test_dense.py` 29개: 문단 근거 ID, 모든 cutoff에서 dense 결과 seq ≤ cutoff, 미래에 같은 문단이 있어도 허용 범위로 k를 채움, 허용 문단이 k보다 적을 때 결과 수, 질문 임베딩 캐시, `vectors`, 바뀐 문단만 다시 임베딩, 사라진 문단 삭제, 다른 모델 인덱스 재사용 안 함, 앱 모드에서 누락 문단을 임베딩하지 않음, OpenAI 임베더 배치·순서·정규화·사용량 기록·재시도·재시도 안 함·포기, 키 없음, 문단 BM25 pre-filter, BM25 단독 대체와 사유 기록, 질문 임베딩 실패 시 대체, `prepare`의 dry-run·`--embed` 없이 API를 부르지 않음, 인덱스 재사용, 비용 계산, `.env` 읽기.
+- `tests/test_spoiler_safety.py`: 인덱스 미래 문단 검사를 Chroma 인덱스로, LLM 입력 검사도 dense 채널을 거치게.
+
 ## 미커밋 (기준: `f46e7a1` 스포일러 방지 RAG 초기 버전 구현)
 
 ### 『무정』 질의 테스트와 회귀 평가

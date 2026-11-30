@@ -12,6 +12,8 @@ from spoiler_rag.config import SAMPLE_ENTITIES_PATH as ENTITIES_PATH
 from spoiler_rag.config import SAMPLE_NOVEL_PATH as NOVEL_PATH
 from spoiler_rag.corpus import chunk_corpus, parse_novel
 from spoiler_rag.firewall import SpoilerLeakError, assert_safe, enforce
+from spoiler_rag.embeddings import FakeEmbedder
+from spoiler_rag.index import DenseSource
 from spoiler_rag.llm import ClaudeGenerator
 from spoiler_rag.models import Chunk, Turn
 from spoiler_rag.router import QueryType
@@ -51,9 +53,14 @@ class RecordingGenerator:
         return f"근거에 따르면 다음과 같아요. [{evidence[0].chunk_id}]"
 
 
+def fake_dense() -> DenseSource:
+    """API 없이 dense 채널까지 거치게 하는 가짜 임베딩 설정."""
+    return DenseSource(FakeEmbedder(), embed_missing=True)
+
+
 @pytest.fixture(scope="module")
 def rag() -> SpoilerSafeRAG:
-    return SpoilerSafeRAG.build(NOVEL_PATH, ENTITIES_PATH)
+    return SpoilerSafeRAG.build(NOVEL_PATH, ENTITIES_PATH, dense=fake_dense())
 
 
 def all_positions(rag):
@@ -94,8 +101,9 @@ def test_overlapping_chunks_still_respect_chapter_boundary():
 def test_indexes_never_return_future_chunks(rag, question):
     for book, chapter in all_positions(rag):
         cutoff = rag.progress_for(book, chapter).current_sequence
-        for chunk, _ in rag.retriever.vector.search(question, cutoff, top_k=50):
-            assert chunk.sequence_end <= cutoff
+        q = rag.retriever.dense.embed_query(question)
+        for pid, _ in rag.retriever.dense.search(q, cutoff, k=50):
+            assert int(pid[1:]) <= cutoff  # 문단 ID P0123의 숫자가 seq다.
         for chunk, _ in rag.retriever.bm25.search(question, cutoff, top_k=50):
             assert chunk.sequence_end <= cutoff
 
@@ -103,10 +111,11 @@ def test_indexes_never_return_future_chunks(rag, question):
 @pytest.mark.parametrize("question", ADVERSARIAL_QUESTIONS)
 def test_future_chunks_never_reach_the_llm(question):
     gen = RecordingGenerator()
-    rag = SpoilerSafeRAG.build(NOVEL_PATH, ENTITIES_PATH, generator=gen)
+    rag = SpoilerSafeRAG.build(NOVEL_PATH, ENTITIES_PATH, generator=gen, dense=fake_dense())
     for book, chapter in all_positions(rag):
         progress = rag.progress_for(book, chapter)
-        rag.ask(question, progress)
+        answer = rag.ask(question, progress)
+        assert "bm25" in answer.channels or not answer.channels
     assert gen.calls, "생성기가 한 번도 호출되지 않았다"
     for call in gen.calls:
         for chunk in call["evidence"]:

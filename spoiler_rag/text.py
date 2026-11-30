@@ -38,13 +38,3 @@ def bm25_tokens(text: str) -> list[str]:
         if stem != w:
             tokens.append(stem)
     return tokens
-
-
-def char_ngrams(text: str, sizes: tuple[int, ...] = (2, 3)) -> list[str]:
-    """단어 경계 표시를 붙인 문자 n-gram. 조사·어미 변형에 강하다."""
-    grams: list[str] = []
-    for w in words(text):
-        padded = f"<{w}>"
-        for n in sizes:
-            grams.extend(padded[i : i + n] for i in range(len(padded) - n + 1))
-    return grams

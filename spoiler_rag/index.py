@@ -1,106 +1,261 @@
-"""벡터 인덱스와 BM25 키워드 인덱스.
+"""검색 인덱스: 문단 임베딩(Chroma) 인덱스와 BM25 키워드 인덱스. 검색 단위는 문단이다.
 
-두 인덱스 모두 **pre-filter** 방식이다. 점수를 계산하기 전에 `sequence_end <= max_sequence`
-조건으로 후보 집합을 먼저 자르므로, top-k가 미래 chunk로 채워지는 일이 없다.
+두 인덱스 모두 **pre-filter** 방식이다. 점수를 계산하기 전에 `seq <= cutoff`로 후보를 자르므로
+top-k가 미래 문단으로 채워지는 일이 없다.
+- dense: Chroma `where={"seq": {"$lte": cutoff}}` 필터로 질의한다.
+- bm25: 문단을 seq 순으로 정렬해 두고 이분 탐색으로 앞의 n개만 점수를 매긴다.
 
-임베딩은 외부 의존성 없이 동작하는 문자 n-gram TF-IDF 벡터를 기본값으로 쓴다(baseline).
-`Embedder` 프로토콜을 구현하면 다국어 신경망 임베딩 모델로 교체할 수 있다.
+dense 벡터는 우리 `Embedder`로 계산해 Chroma 컬렉션 `paragraphs`에 넣는다(Chroma 기본 임베딩 함수 안 씀).
+작품별 영속 경로는 `data/derived/<작품>/chroma/`. 문단마다 `text_hash`를 메타데이터로 저장해 바뀐 문단만
+다시 임베딩한다. 임베딩 모델은 컬렉션 메타데이터에 적고, 모델이 다르면 컬렉션을 쓰지 않는다.
 """
 
 from __future__ import annotations
 
+import atexit
 import bisect
+import hashlib
 import math
-import zlib
-from collections import Counter
-from typing import Protocol
+import shutil
+import tempfile
+from collections import Counter, OrderedDict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable
 
+import numpy as np
+
+from .config import DEFAULT_EMBEDDING_MODEL
+from .embeddings import Embedder, try_create_openai_embedder
 from .models import Chunk
-from .text import bm25_tokens, char_ngrams
+from .text import bm25_tokens
 
-SparseVec = dict[int, float]
+if TYPE_CHECKING:
+    from .usage import UsageLogger
 
-
-class Embedder(Protocol):
-    def fit(self, texts: list[str]) -> None: ...
-    def embed(self, text: str) -> SparseVec: ...
-
-
-class CharNgramTfidfEmbedder:
-    """해시된 문자 2·3-gram의 TF-IDF 벡터 (L2 정규화)."""
-
-    def __init__(self, dim: int = 1 << 18):
-        self.dim = dim
-        self.idf: dict[int, float] = {}
-        self.default_idf = 1.0
-
-    def _features(self, text: str) -> Counter[int]:
-        # Python의 hash()는 실행마다 달라지므로 안정적인 crc32를 쓴다.
-        return Counter(zlib.crc32(g.encode("utf-8")) % self.dim for g in char_ngrams(text))
-
-    def fit(self, texts: list[str]) -> None:
-        df: Counter[int] = Counter()
-        for t in texts:
-            df.update(set(self._features(t)))
-        n = len(texts)
-        self.idf = {f: math.log((1 + n) / (1 + c)) + 1.0 for f, c in df.items()}
-        self.default_idf = math.log(1 + n) + 1.0
-
-    def embed(self, text: str) -> SparseVec:
-        tf = self._features(text)
-        vec = {f: (1 + math.log(c)) * self.idf.get(f, self.default_idf) for f, c in tf.items()}
-        norm = math.sqrt(sum(v * v for v in vec.values())) or 1.0
-        return {f: v / norm for f, v in vec.items()}
+PARAGRAPH_COLLECTION = "paragraphs"
+SYNC_STEP = 500  # 이만큼 임베딩할 때마다 Chroma에 기록한다(중간에 멈춰도 남도록).
 
 
-def _cosine(a: SparseVec, b: SparseVec) -> float:
-    if len(a) > len(b):
-        a, b = b, a
-    return sum(v * b.get(f, 0.0) for f, v in a.items())
+def text_hash(text: str) -> str:
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
 
 
-class _PositionalIndex:
-    """sequence_end 순으로 정렬된 chunk 목록과 이분 탐색 기반 pre-filter."""
+def _temp_dir() -> Path:
+    """테스트용 임시 Chroma 디렉터리. 프로세스가 끝날 때 지운다.
 
-    def __init__(self, chunks: list[Chunk]):
+    EphemeralClient는 같은 프로세스에서 컬렉션이 여러 개 쌓이면 앞의 컬렉션 질의가
+    'Error finding id'로 실패해서(chromadb 1.5.8) 디렉터리를 따로 쓴다.
+    """
+    d = Path(tempfile.mkdtemp(prefix="spoiler_rag_chroma_"))
+    atexit.register(shutil.rmtree, d, ignore_errors=True)
+    return d
+
+
+def _chroma_client(path: Path):
+    import chromadb
+    from chromadb.config import Settings
+
+    path.mkdir(parents=True, exist_ok=True)
+    # 사용 통계(텔레메트리)를 외부로 보내지 않는다.
+    return chromadb.PersistentClient(path=str(path), settings=Settings(anonymized_telemetry=False))
+
+
+@dataclass
+class SyncReport:
+    embedded: int  # 새로 넣거나 텍스트가 바뀌어 다시 계산한 문단 수
+    removed: int  # 원문에서 사라져 지운 문단 수
+    total: int
+
+
+class DenseIndex:
+    """Chroma 컬렉션 `paragraphs` 하나. 문단 ID는 `Chunk.chunk_id`(`P0123`)를 그대로 쓴다.
+
+    `path=None`이면 프로세스가 끝날 때 지우는 임시 디렉터리를 쓴다(테스트용).
+    """
+
+    def __init__(self, path: str | Path | None, model: str, query_cache_size: int = 512):
+        self.path = Path(path) if path else None
+        self.model = model
+        self._client = _chroma_client(self.path or _temp_dir())
+        self._name = PARAGRAPH_COLLECTION
+        self._collection = self._open()
+        self._query_cache: OrderedDict[str, np.ndarray] = OrderedDict()
+        self._query_cache_size = query_cache_size
+        self.embedder: Embedder | None = None  # 질문 임베딩용 (attach로 연결)
+
+    def _open(self):
+        col = self._client.get_or_create_collection(
+            self._name,
+            metadata={"hnsw:space": "cosine", "embedding_model": self.model},
+            embedding_function=None,
+        )
+        if (col.metadata or {}).get("embedding_model") != self.model:
+            # 다른 모델로 만든 벡터와 섞으면 유사도가 의미 없어진다. 비우고 새로 만든다.
+            self._client.delete_collection(self._name)
+            col = self._open_fresh()
+        return col
+
+    def _open_fresh(self):
+        return self._client.create_collection(
+            self._name,
+            metadata={"hnsw:space": "cosine", "embedding_model": self.model},
+            embedding_function=None,
+        )
+
+    def reset(self) -> None:
+        self._client.delete_collection(self._name)
+        self._collection = self._open_fresh()
+
+    def count(self) -> int:
+        return self._collection.count()
+
+    def _stored_hashes(self) -> dict[str, str]:
+        got = self._collection.get(include=["metadatas"])
+        return {i: (m or {}).get("text_hash", "") for i, m in zip(got["ids"], got["metadatas"])}
+
+    def missing(self, paragraphs: list[Chunk]) -> list[Chunk]:
+        """저장돼 있지 않거나 텍스트가 바뀐 문단."""
+        stored = self._stored_hashes()
+        return [p for p in paragraphs if stored.get(p.chunk_id) != text_hash(p.text)]
+
+    def sync(
+        self,
+        paragraphs: list[Chunk],
+        embedder: Embedder,
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> SyncReport:
+        """바뀐 문단만 다시 임베딩하고, 원문에서 사라진 문단은 지운다."""
+        if embedder.model != self.model:
+            raise ValueError(f"인덱스 모델({self.model})과 임베더 모델({embedder.model})이 다릅니다.")
+        stored = self._stored_hashes()
+        keep = {p.chunk_id for p in paragraphs}
+        stale = [i for i in stored if i not in keep]
+        if stale:
+            self._collection.delete(ids=stale)
+        todo = [p for p in paragraphs if stored.get(p.chunk_id) != text_hash(p.text)]
+        for start in range(0, len(todo), SYNC_STEP):
+            part = todo[start : start + SYNC_STEP]
+            vectors = embedder.embed_texts([p.text for p in part])
+            self._collection.upsert(
+                ids=[p.chunk_id for p in part],
+                embeddings=[v.tolist() for v in vectors],
+                metadatas=[
+                    {
+                        "seq": p.sequence_end,
+                        "book": p.book_number,
+                        "chapter": p.chapter_number,
+                        "text_hash": text_hash(p.text),
+                    }
+                    for p in part
+                ],
+            )
+            if on_progress:
+                on_progress(min(start + SYNC_STEP, len(todo)), len(todo))
+        return SyncReport(len(todo), len(stale), len(paragraphs))
+
+    # ---------------------------------------------------------------- 질의
+
+    def attach(self, embedder: Embedder) -> "DenseIndex":
+        if embedder.model != self.model:
+            raise ValueError(f"인덱스 모델({self.model})과 임베더 모델({embedder.model})이 다릅니다.")
+        self.embedder = embedder
+        return self
+
+    def embed_query(self, query: str) -> np.ndarray:
+        """질문 임베딩 (메모리 LRU 캐시). 같은 질문을 여러 시점에서 물어도 API는 한 번만 부른다."""
+        if self.embedder is None:
+            raise RuntimeError("질문 임베딩용 임베더가 연결되지 않았습니다.")
+        vec = self._query_cache.get(query)
+        if vec is None:
+            vec = self.embedder.embed_texts([query])[0]
+            self._query_cache[query] = vec
+            if len(self._query_cache) > self._query_cache_size:
+                self._query_cache.popitem(last=False)
+        else:
+            self._query_cache.move_to_end(query)
+        return vec
+
+    def search(self, query_vec: np.ndarray, cutoff: int, k: int = 20) -> list[tuple[str, float]]:
+        """(문단 ID, 코사인 유사도). `where` 필터로 seq <= cutoff인 문단 안에서만 찾는다."""
+        if cutoff < 1 or k < 1:
+            return []
+        result = self._collection.query(
+            query_embeddings=[np.asarray(query_vec, dtype=np.float32).tolist()],
+            n_results=k,
+            where={"seq": {"$lte": cutoff}},
+            include=["distances"],
+        )
+        ids, distances = result["ids"][0], result["distances"][0]
+        return [(i, 1.0 - float(d)) for i, d in zip(ids, distances)]
+
+    def vectors(self, ids: list[str]) -> dict[str, np.ndarray]:
+        """저장된 문단 벡터 (사전 채널에서 후보 문단을 질문 유사도로 정렬할 때 쓴다)."""
+        if not ids:
+            return {}
+        got = self._collection.get(ids=list(ids), include=["embeddings"])
+        return {i: np.asarray(v, dtype=np.float32) for i, v in zip(got["ids"], got["embeddings"])}
+
+
+@dataclass(frozen=True)
+class DenseSource:
+    """dense 인덱스를 만드는 방법.
+
+    - `embedder`가 없으면 `reason`에 사유를 적는다(키 없음 등). 이때 검색은 BM25만 쓴다.
+    - `embed_missing=False`(앱 기본값)이면 저장되지 않은 문단이 하나라도 있을 때 dense를 쓰지 않는다.
+      전체 임베딩은 비용이 들어 `prepare --embed`로만 실행한다(CLAUDE.md 불변 규칙 10).
+    - 테스트는 `FakeEmbedder`, `path=None`(메모리) 또는 임시 디렉터리, `embed_missing=True`를 쓴다.
+    """
+
+    embedder: Embedder | None
+    path: Path | None = None
+    embed_missing: bool = False
+    reason: str = ""
+
+    @classmethod
+    def openai(
+        cls, path: Path, model: str = DEFAULT_EMBEDDING_MODEL, usage: UsageLogger | None = None
+    ) -> "DenseSource":
+        embedder, reason = try_create_openai_embedder(model, usage=usage, task="embedding:query")
+        return cls(embedder, path, False, reason)
+
+    def build(self, paragraphs: list[Chunk]) -> tuple[DenseIndex | None, str]:
+        """(인덱스, 못 만든 사유)."""
+        if self.embedder is None:
+            return None, self.reason or "신경망 임베딩이 설정되지 않았습니다."
+        if self.path is not None and not self.embed_missing and not self.path.exists():
+            return None, "임베딩 인덱스가 없습니다. `python -m spoiler_rag.prepare --embed`로 만드세요."
+        index = DenseIndex(self.path, self.embedder.model)
+        missing = index.missing(paragraphs)
+        if missing:
+            if not self.embed_missing:
+                where = "인덱스가 비어 있습니다" if not index.count() else f"인덱스에 없는 문단 {len(missing)}개"
+                return None, f"임베딩 {where}. `python -m spoiler_rag.prepare --embed`로 만드세요."
+            index.sync(paragraphs, self.embedder)
+        return index.attach(self.embedder), ""
+
+
+class BM25Index:
+    """문단 BM25. seq 순으로 정렬해 두고, 허용 범위(앞의 n개) 안에서만 점수·통계를 계산한다."""
+
+    def __init__(self, chunks: list[Chunk], k1: float = 1.5, b: float = 0.75):
         missing = [c.chunk_id for c in chunks if not c.has_position_metadata]
         if missing:
-            raise ValueError(f"위치 메타데이터가 없는 chunk는 색인할 수 없습니다: {missing}")
+            raise ValueError(f"위치 메타데이터가 없는 근거는 색인할 수 없습니다: {missing}")
         self.chunks = sorted(chunks, key=lambda c: (c.sequence_end, c.sequence_start))
         self._ends = [c.sequence_end for c in self.chunks]
-
-    def _allowed_count(self, max_sequence: int) -> int:
-        return bisect.bisect_right(self._ends, max_sequence)
-
-
-class VectorIndex(_PositionalIndex):
-    def __init__(self, chunks: list[Chunk], embedder: Embedder | None = None):
-        super().__init__(chunks)
-        self.embedder = embedder or CharNgramTfidfEmbedder()
-        self.embedder.fit([c.text for c in self.chunks])
-        self._vectors = [self.embedder.embed(c.text) for c in self.chunks]
-
-    def search(self, query: str, max_sequence: int, top_k: int = 20) -> list[tuple[Chunk, float]]:
-        n = self._allowed_count(max_sequence)
-        q = self.embedder.embed(query)
-        scored = [(self.chunks[i], _cosine(q, self._vectors[i])) for i in range(n)]
-        scored = [s for s in scored if s[1] > 0]
-        scored.sort(key=lambda s: s[1], reverse=True)
-        return scored[:top_k]
-
-
-class BM25Index(_PositionalIndex):
-    def __init__(self, chunks: list[Chunk], k1: float = 1.5, b: float = 0.75):
-        super().__init__(chunks)
         self.k1, self.b = k1, b
         self._tfs = [Counter(bm25_tokens(c.text)) for c in self.chunks]
         self._lens = [sum(tf.values()) for tf in self._tfs]
 
-    def search(self, query: str, max_sequence: int, top_k: int = 20) -> list[tuple[Chunk, float]]:
-        n = self._allowed_count(max_sequence)
+    def _allowed_count(self, cutoff: int) -> int:
+        return bisect.bisect_right(self._ends, cutoff)
+
+    def search(self, query: str, cutoff: int, top_k: int = 20) -> list[tuple[Chunk, float]]:
+        n = self._allowed_count(cutoff)
         if n == 0:
             return []
-        # 문서 빈도·평균 길이도 허용 범위 안의 chunk만으로 계산한다.
+        # 문서 빈도·평균 길이도 허용 범위 안의 문단만으로 계산한다.
         tfs, lens = self._tfs[:n], self._lens[:n]
         avgdl = sum(lens) / n
         terms = set(bm25_tokens(query))

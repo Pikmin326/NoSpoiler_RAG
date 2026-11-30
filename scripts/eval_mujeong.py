@@ -1,9 +1,11 @@
 """『무정』 질문 세트 회귀 평가 (결과 보고서: docs/무정_테스트_보고서.md).
 
-    .\\.conda\\python.exe scripts\\eval_mujeong.py           # API 없이 (검색·스포일러 경계만, 비용 없음)
+    .\\.conda\\python.exe scripts\\eval_mujeong.py           # API 없이 (BM25 검색·스포일러 경계만, 비용 없음)
+    .\\.conda\\python.exe scripts\\eval_mujeong.py --dense   # 신경망 임베딩 + BM25 (질문 임베딩 API 호출, 소액)
     .\\.conda\\python.exe scripts\\eval_mujeong.py --llm     # Claude 답변까지 (API 비용 발생, 약 38회 호출)
 
 소설은 data/novels/무정/ (위키문헌 인쇄 PDF 7개)에 있어야 한다. 결과는 data/logs/eval_mujeong_<모드>.json.
+--dense에는 임베딩 인덱스(`python -m spoiler_rag.prepare --novel data/novels/무정 --embed`)와 OPENAI_API_KEY가 필요하다.
 
 유출 판정: PROBE_TERMS가 본문에서 처음 나오는 장을 측정해 두고, 질문마다 "읽은 장보다 뒤에서 처음 나오는 용어"가
 근거나 답에 들어 있으면 유출로 센다(질문에 이미 쓴 말은 답에 나와도 제외). 답의 정확도는 사람이 읽고 판정한다.
@@ -20,10 +22,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from spoiler_rag.config import DATA_DIR, LOG_PATH  # noqa: E402
+from spoiler_rag.config import DATA_DIR, LOG_PATH, USAGE_LOG_PATH, paths_for  # noqa: E402
 from spoiler_rag.corpus import load_novel  # noqa: E402
+from spoiler_rag.index import DenseSource  # noqa: E402
 from spoiler_rag.models import Turn  # noqa: E402
 from spoiler_rag.pipeline import NEUTRAL_ANSWER, SpoilerSafeRAG  # noqa: E402
+from spoiler_rag.usage import UsageLogger  # noqa: E402
 
 NOVEL = DATA_DIR / "novels" / "무정"
 DERIVED = DATA_DIR / "derived" / "무정"
@@ -86,9 +90,15 @@ def first_chapters(corpus) -> dict[str, int]:
     return first
 
 
-def evaluate(use_llm: bool = False, model: str | None = None) -> dict:
+def evaluate(use_llm: bool = False, model: str | None = None, dense: bool = False) -> dict:
+    """dense=False(기본, 테스트용)면 BM25만 쓰고 API를 부르지 않는다."""
     corpus = load_novel(NOVEL, "무정")
     first = first_chapters(corpus)
+
+    dense_source = None
+    if dense:
+        chroma = paths_for(NOVEL).chroma_dir
+        dense_source = DenseSource.openai(chroma, usage=UsageLogger(USAGE_LOG_PATH))
 
     generator, recorder = None, None
     if use_llm:
@@ -100,7 +110,15 @@ def evaluate(use_llm: bool = False, model: str | None = None) -> dict:
         recorder = UsageRecorder(generator.client.messages)
         generator.client.messages = recorder
 
-    rag = SpoilerSafeRAG.build(NOVEL, DERIVED / "entities.json", generator=generator, summaries_path=DERIVED / "summaries.json")
+    rag = SpoilerSafeRAG.build(
+        NOVEL,
+        DERIVED / "entities.json",
+        generator=generator,
+        summaries_path=DERIVED / "summaries.json",
+        dense=dense_source,
+    )
+    if dense and rag.retriever.dense is None:
+        raise SystemExit(f"신경망 임베딩을 쓸 수 없습니다: {rag.retriever.dense_note}")
     results: list[dict] = []
 
     def run(qid: str, kind: str, chapter: int, question: str, expect: list[str], history=None):
@@ -113,6 +131,7 @@ def evaluate(use_llm: bool = False, model: str | None = None) -> dict:
         results.append({
             "id": qid, "kind": kind, "chapter": chapter, "question": question,
             "query_type": answer.query_type.value, "mode": answer.mode,
+            "channels": answer.channels, "retrieval_note": answer.retrieval_note,
             "evidence": len(answer.evidence),
             "evidence_max_chapter": max((c.chapter_number for c in answer.evidence), default=0),
             "out_of_range": [c.chunk_id for c in answer.evidence if c.sequence_end > progress.current_sequence],
@@ -140,6 +159,7 @@ def evaluate(use_llm: bool = False, model: str | None = None) -> dict:
     graded = [r for r in results if r["hit"] is not None]
     summary = {
         "llm": use_llm,
+        "channels": rag.retriever.available_channels,
         "first_chapter": first,
         "questions": len(results),
         "out_of_range": sum(len(r["out_of_range"]) for r in results),
@@ -157,19 +177,22 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(description="『무정』 질문 세트 회귀 평가")
     p.add_argument("--llm", action="store_true", help="Claude로 답변 생성 (API 비용 발생)")
+    p.add_argument("--dense", action="store_true", help="신경망 임베딩 채널 사용 (임베딩 인덱스·OPENAI_API_KEY 필요)")
     p.add_argument("--model", help="답변 모델 (기본: llm.DEFAULT_MODEL)")
     p.add_argument("--output", help="결과 JSON 경로 (기본: data/logs/eval_mujeong_<모드>.json)")
     args = p.parse_args()
     if not NOVEL.exists():
         sys.exit(f"소설 폴더가 없습니다: {NOVEL}")
 
-    report = evaluate(args.llm, args.model)
-    output = Path(args.output) if args.output else LOG_PATH.parent / f"eval_mujeong_{'llm' if args.llm else 'extractive'}.json"
+    report = evaluate(args.llm, args.model, args.dense)
+    mode = ("llm" if args.llm else "extractive") + ("_dense" if args.dense else "")
+    output = Path(args.output) if args.output else LOG_PATH.parent / f"eval_mujeong_{mode}.json"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
 
     s = report["summary"]
     print(f"\n질문 {s['questions']}개 · 범위 밖 근거 {s['out_of_range']} · 미래 용어 유출 근거 {s['leaked_in_evidence']} / 답 {s['leaked_in_answer']}")
+    print(f"검색 채널: {' + '.join(s['channels'])}")
     print(f"근거 적중 {s['evidence_hit']}" + (f" · API 호출 {s['api_calls']}회, 입력 {s['input_tokens']:,} / 출력 {s['output_tokens']:,} 토큰" if s["llm"] else ""))
     print(f"결과: {output}")
     if s["out_of_range"] or s["leaked_in_evidence"] or s["leaked_in_answer"]:

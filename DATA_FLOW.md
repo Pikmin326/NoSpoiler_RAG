@@ -22,7 +22,10 @@ flowchart LR
         X --> E[("data/derived/<br/>entities.json")]
         E --> B["entities.py<br/>별칭 known_seq 계산 + chunk 태깅"]
         CH --> B
-        B --> IDX["index.py<br/>벡터 인덱스 + BM25 인덱스"]
+        P --> EMB["index.DenseIndex.sync<br/>문단 임베딩 (prepare --embed)"]
+        EMB --> DC[("data/derived/<br/>chroma/ paragraphs")]
+        DC --> IDX["index.py<br/>신경망 임베딩 인덱스 + BM25 인덱스"]
+        B --> IDX
         B --> SUM["summaries.py<br/>장 요약 · 권 요약 · 인물 스냅샷"]
         SUM --> CACHE[("data/derived/<br/>summaries.json")]
     end
@@ -59,7 +62,8 @@ flowchart TD
     D -->|"EntityCatalog.bind"| H["Chunk.mentions<br/>엔티티ID → 알 수 있게 되는 sequence"]
     G -->|"EntityCatalog.bind"| H
     G -->|"별칭마다 계산"| I["Alias.known_seq"]
-    H --> J["VectorIndex<br/>문자 n-gram TF-IDF"]
+    B -->|"DenseIndex.sync<br/>바뀐 문단만 OpenAI 임베딩"| DC[("chroma/ 컬렉션 paragraphs<br/>P0123 · seq · text_hash · 벡터")]
+    DC --> J["DenseIndex.search<br/>where seq ≤ cutoff"]
     H --> K["BM25Index<br/>키워드 점수"]
     H --> L["DerivedBuilder<br/>장 순서대로 요약 생성"]
     C --> L
@@ -79,7 +83,8 @@ flowchart TD
 | 사전 자동 추출 | `entity_extraction.EntityExtractionBuilder` | 소설에서 인물·장소·집단·물건과 별칭, 정체 공개를 장 순서대로 뽑아 `entities.json`을 만듭니다. 자세한 흐름은 2-1. | 손으로 사전을 만들지 않고도 소설만 넣으면 동작하게 하려는 것입니다. 스포일러 안전을 위해 "늦게 적히는 쪽으로만 틀리도록" 설계했습니다. |
 | 엔티티 사전 | `entities.EntityCatalog` | 인물·장소와 별칭을 관리합니다. 별칭마다 **독자가 그 연결을 알게 되는 시점 `known_seq`** 를 계산합니다. | 별칭 사전 자체가 스포일러가 될 수 있습니다. "회색 기사 = 카이든"을 정체 공개 전에 질의 확장에 쓰면 검색만으로 정체가 새어 나갑니다. `known_seq = max(별칭이 처음 나온 위치, revealed_at 장의 시작)` 으로 막습니다. |
 | chunk 태깅 | `EntityCatalog.bind` | 각 chunk에 `mentions = {엔티티ID: 알 수 있게 되는 sequence}` 를 답니다. | 인물 질문에서 "이 인물이 나온 chunk"를 **텍스트 검색 없이 구조적으로** 찾기 위해서입니다. 이름이 바뀌어도(별칭) 같은 인물로 묶입니다. |
-| 벡터 인덱스 | `index.VectorIndex` + `CharNgramTfidfEmbedder` | 단어에 경계 표시를 붙인 **문자 2·3-gram**을 해시해 TF-IDF 벡터를 만들고 코사인 유사도로 검색합니다. | 한국어는 조사·어미가 붙어 단어 형태가 달라집니다("리안이", "리안은"). 문자 n-gram은 형태소 분석기 없이도 이런 변형에 강합니다. 외부 모델 없이 바로 동작하는 **baseline**이며, `Embedder` 프로토콜로 신경망 임베딩에 교체할 수 있게 열어 두었습니다. |
+| 문단 임베딩 | `embeddings.OpenAIEmbedder`, `index.DenseIndex.sync`, `prepare.embed_corpus` | 문단 텍스트를 OpenAI `text-embedding-3-small`로 임베딩해 Chroma 컬렉션 `paragraphs`(`data/derived/<작품>/chroma/`)에 넣습니다. 메타데이터는 `seq`, `book`, `chapter`, `text_hash`입니다. 텍스트가 바뀐 문단만 다시 계산하고, 원문에서 사라진 문단은 지웁니다. 컬렉션 메타데이터의 모델이 다르면 비우고 새로 만듭니다. 비용이 들어 `prepare --embed`로만 실행하고, `--dry-run`은 문단 수·글자 수·예상 토큰만 출력합니다. | 질문마다 본문을 다시 임베딩하면 느리고 비쌉니다. `text_hash`로 문단별 무효화를 하면 원문 일부를 고쳐도 그 부분만 다시 계산합니다. 검색 단위를 문단으로 둔 것은 인물 사전이 문단 seq로 등장 위치를 주기 때문입니다(v2 단계 5에서 결합). |
+| 문단 임베딩 검색 | `index.DenseIndex.search` | 질문 벡터로 Chroma에 질의하되 `where={"seq": {"$lte": cutoff}}` 필터를 걸어 허용 범위 안에서만 코사인 유사도로 찾습니다. 질문 임베딩은 메모리 캐시에 둡니다. 키·인덱스가 없으면 만들지 않고 검색기는 BM25만 씁니다. | 질문과 본문의 표현이 다른 서술형 질문("어디서 공부해?" ↔ "시카고")을 글자 일치로는 찾지 못합니다(중간보고에서 확인). 필터를 질의 안에 넣어야 "검색 후 필터"가 되지 않습니다. 사전 채널(단계 5)은 `DenseIndex.vectors`로 후보 문단 벡터를 꺼내 순위를 매깁니다. |
 | 키워드 인덱스 | `index.BM25Index` + `text.bm25_tokens` | 원형 단어와 조사를 뗀 형태를 함께 색인하고 BM25로 점수를 매깁니다. | 벡터는 의미에는 강하지만 **고유명사·정확한 문구**에는 약합니다. BM25가 그 빈틈을 채웁니다. |
 | pre-filter | `_PositionalIndex` | 두 인덱스 모두 chunk를 `sequence_end` 순으로 정렬해 두고, 검색 시 **이분 탐색으로 후보를 먼저 자른 뒤** 점수를 계산합니다. BM25의 문서 빈도·평균 길이도 허용 범위 안에서만 셉니다. | "검색 후 걸러내기(post-filter)"는 top-k가 미래 chunk로 채워진 뒤 걸러져 결과가 비는 문제가 있고, 통계로 미래 정보가 순위에 스며들 수도 있습니다. 먼저 자르면 미래 chunk는 후보에조차 들어오지 않습니다. 위치 메타데이터가 없는 chunk는 **색인 자체를 거부**합니다. |
 | 파생 데이터 생성 | `summaries.DerivedBuilder` | 장을 **순서대로** 처리하며 장 요약, 인물 스냅샷, (권이 끝나면) 권 요약을 만듭니다. 입력은 *그 장까지의 원문 + 이전 단계 산출물* 뿐입니다. | 전체 소설을 한 번에 넣고 "각 장을 요약하라"고 하면 모델이 미래를 알고 있어 앞 장 요약에 정체 공개나 결과가 섞입니다. 시점별로 입력을 제한해서 생성하면 이 오염이 구조적으로 불가능해집니다. |
@@ -143,8 +148,8 @@ flowchart TD
     S5 --> HY
     subgraph HY["retriever.hybrid"]
         direction LR
-        V1["VectorIndex.search"] --> RRF["RRF 통합<br/>+ 엔티티 가산점"]
-        V2["BM25Index.search"] --> RRF
+        V1["dense 채널<br/>DenseIndex.search (where seq ≤ cutoff)"] --> RRF["RRF 통합<br/>+ 엔티티 가산점"]
+        V2["bm25 채널<br/>BM25Index.search"] --> RRF
     end
 
     S1 --> FW
@@ -178,7 +183,7 @@ flowchart TD
 | 요약 검색 | `DerivedIndex.summary_context` | cutoff 이하의 장 요약을 순서대로 가져오고, 장 요약이 많아지면 끝난 권은 권 요약으로 대체합니다. 아직 반영되지 않은 가장 최근 원문 2개를 덧붙입니다. | 긴 작품에서 원문 chunk를 고르게 뽑는 방식은 품질이 떨어집니다. 미리 만든 요약을 쓰면 입력이 짧아지고 사건 순서가 보존됩니다. |
 | 인물 검색 | `DerivedIndex.latest_snapshot` + `retriever.by_entities` | 그 인물의 가장 최근(단, cutoff 이하) 상태 스냅샷과, 인물이 언급된 chunk를 서술 순서로 가져옵니다. | 스냅샷은 요약된 현재 상태, 원문 chunk는 그 상태의 증거입니다. 한 인물에 고정된 "최종 프로필"을 쓰지 않고 시점별 스냅샷을 쓰는 이유는, 최종 프로필에는 미래 정보가 들어 있기 때문입니다. |
 | 관계·첫 등장 | `retriever.by_entities(require_all=True)`, `first_mention` | 두 인물이 **같은 chunk에 함께** 나온 곳, 또는 인물이 **처음** 언급된 chunk를 구조화 데이터로 찾습니다. | 이런 질문은 의미 검색보다 메타데이터 조회가 정확합니다. 첫 등장은 LLM 없이도 "1권 2장에서 처음 언급돼요."라고 바로 답할 수 있습니다. |
-| 하이브리드 검색 | `retriever.hybrid` | 벡터와 BM25의 순위를 **RRF**(Reciprocal Rank Fusion, `1/(60+순위)`의 합)로 합치고, 질문의 엔티티가 들어 있는 chunk에 가산점을 줍니다. | 두 검색의 점수는 단위가 달라 직접 더할 수 없습니다. RRF는 순위만 쓰므로 점수 정규화가 필요 없습니다. 가산점에는 cutoff 시점에 알려진 엔티티 연결만 씁니다. |
+| 하이브리드 검색 | `retriever.hybrid`, `retriever.channel_results` | 채널(`dense`, `bm25`)마다 top 20 순위를 만들고 **RRF**(Reciprocal Rank Fusion, `1/(60+순위)`의 합)로 합치며, 질문의 엔티티가 들어 있는 chunk에 가산점을 줍니다. dense를 못 쓰면(키·캐시 없음, 질문 임베딩 실패) 그 채널만 빼고, 사유를 `RetrievalTrace`에 남겨 답변(`Answer.channels`, `retrieval_note`)과 로그에 기록합니다. | 두 검색의 점수는 단위가 달라 직접 더할 수 없습니다. RRF는 순위만 쓰므로 점수 정규화가 필요 없고, 채널을 더하거나 빼기 쉽습니다(단계 5에서 인물 사전 채널 추가). 가산점에는 cutoff 시점에 알려진 엔티티 연결만 씁니다. |
 | firewall | `firewall.enforce` | 모든 경로의 후보를 모아 중복을 없애고, **위치 정보가 없거나 `sequence_end > cutoff`인 것을 차단**합니다. 차단된 ID는 로그에 남깁니다. | 검색기마다 필터를 따로 두면 한 곳이 빠져도 모릅니다. 마지막에 **단일 지점**에서 다시 검사하면, 위의 어느 단계에 버그가 있어도 LLM에 닿기 전에 잡힙니다. 요약·스냅샷도 같은 `Chunk`로 변환되므로 같은 검사를 받습니다. |
 | 근거 정렬 | `pipeline.ask` | 모델에는 근거를 **서술 순서**로, 화면에는 **관련도 순**으로 보여 줍니다. | 모델이 사건의 선후 관계를 올바르게 이해하게 하고, 사용자는 가장 관련 있는 근거를 먼저 보게 하려는 것입니다. |
 | 대화 기록 격리 | `pipeline.ask` | 이전 대화 중 **생성 당시 cutoff가 현재 cutoff 이하인 턴만**, 최근 4턴까지 모델에 보냅니다. | 진행도를 뒤로 돌렸을 때, 앞서 더 멀리 읽은 상태에서 나눈 대화가 컨텍스트에 남아 있으면 그것이 스포일러가 됩니다(메모리 스포일러). 턴마다 cutoff를 저장해 두어 걸러냅니다. |
@@ -242,13 +247,13 @@ flowchart LR
 | `run_app.bat` | 더블클릭 실행: `prepare` 후 앱 시작 | Windows 배치 파일 |
 | `config.py` | `.env` 로드(API 키, 소설 경로), 작품별 파생 데이터 경로 | 환경 변수 |
 | `models.py` | `Paragraph`, `Chapter`, `Chunk`, `Progress`, `Turn` 자료구조 | dataclass |
-| `text.py` | 한국어 단어 분리, 조사 제거, 문자 n-gram | 정규식, 규칙 기반(형태소 분석기 없음) |
+| `text.py` | 한국어 단어 분리, 조사 제거 | 정규식, 규칙 기반(형태소 분석기 없음) |
 | `corpus.py` | 장 제목 인식·자동 분할, 원문 파싱, sequence 부여, chunking | 규칙 기반 파서, 정규식 |
 | `entity_extraction.py` | 인물·별칭 사전 자동 추출, 정답 사전 비교 | 장 순서 추출, Claude 구조화 출력(JSON 스키마), 본문 대조, 확인 호출 |
-| `prepare.py` | 소설 준비 명령: 사전 추출 → 요약 생성, 이어서 하기 | CLI |
+| `prepare.py` | 소설 준비 명령: 임베딩 → 사전 추출 → 요약 생성, 이어서 하기, `--dry-run` | CLI |
 | `entities.py` | 엔티티·별칭 사전, 별칭의 공개 시점 계산, chunk 태깅 | 시점 인식(time-aware) 사전 |
-| `index.py` | 벡터 인덱스, BM25 인덱스, pre-filter | 문자 n-gram TF-IDF, 코사인 유사도, BM25, 이분 탐색 |
-| `retriever.py` | 하이브리드 검색, 엔티티 조회, 첫 언급, 최근 장면 | RRF(k=60), 엔티티 가산점 |
+| `index.py` | 신경망 임베딩 인덱스·캐시, OpenAI 임베더, BM25 인덱스, pre-filter | OpenAI `text-embedding-3-small`, numpy 내적, 지수 백오프 재시도, BM25, 이분 탐색 |
+| `retriever.py` | 채널 하이브리드 검색, 엔티티 조회, 첫 언급, 최근 장면 | RRF(k=60), 엔티티 가산점, 채널 대체 |
 | `router.py` | 질문 유형 분류 | 키워드 규칙 |
 | `firewall.py` | 진행도 경계 강제의 단일 지점 | 메타데이터 검사, 중복 제거 |
 | `summaries.py` | 장·권 요약, 인물 스냅샷 생성·캐시·조회 | 시점별 순차 생성, 계층적 요약, 누적 해시 |
@@ -257,6 +262,7 @@ flowchart LR
 | `verifier.py` | 출력·요약 검증 | 정규식, 금지어 사전, 시점별 이름 목록 |
 | `pipeline.py` | 위 전부를 잇는 질의 흐름, 대체 경로, 로그 | 오케스트레이션 |
 | `store.py` | 진행도 저장, 질의 로그 | JSON, JSONL |
+| `usage.py` | API 토큰 사용량 기록, `--dry-run` 토큰·비용 어림 | JSONL, 글자 수 기반 어림 |
 | `cli.py` | 명령줄 질의 | argparse |
 
 ---
@@ -281,7 +287,7 @@ flowchart LR
 
 ## 8. 현재 한계 (정직하게)
 
-- 벡터 검색은 문자 n-gram baseline이라 **의미가 비슷하지만 단어가 다른 질문**에는 약합니다. 신경망 임베딩과 reranker는 아직 없고, 검색 품질을 측정할 평가 세트도 아직 없습니다.
+- 신경망 임베딩은 OpenAI API가 있어야 합니다. 키·캐시가 없으면 BM25만 쓰므로 **의미가 비슷하지만 단어가 다른 질문**에 약해집니다. reranker는 없습니다.
 - 라우터와 검증기는 **규칙 기반**입니다. 간접적인 스포일러(이름 없이 결과만 암시)는 이름·표현 수준에서만 잡습니다.
 - 사건 레코드와 관계 레코드는 아직 없습니다. 장 요약이 사건 목록을 대신합니다.
 - 사전 자동 추출은 Claude가 있어야 하고, 실제 모델의 정확도는 `--compare`로 확인해야 합니다. 테스트는 규칙대로 동작하는 가짜 추출기와 일부러 틀리는 가짜 추출기로 했습니다. "등대", "일지" 같은 짧은 일반 명사 별칭은 다른 문맥에서도 걸려 검색 잡음이 생길 수 있습니다.

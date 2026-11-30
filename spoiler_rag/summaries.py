@@ -32,7 +32,8 @@ PROMPT_VERSION = "summary-v1"
 CHAPTER = "chapter_summary"
 BOOK = "book_summary"
 SNAPSHOT = "character_snapshot"
-_ID_PREFIX = {CHAPTER: "S", BOOK: "B", SNAPSHOT: "P"}
+# 원문 문단이 P0001 형식을 쓰므로 인물 스냅샷은 R을 쓴다(스냅샷은 v2 단계 2에서 제거 예정).
+_ID_PREFIX = {CHAPTER: "S", BOOK: "B", SNAPSHOT: "R"}
 
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?…])\s+")
 

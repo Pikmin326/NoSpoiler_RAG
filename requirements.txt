@@ -1,4 +1,8 @@
 anthropic>=1.13
+openai>=3.60
+chromadb==1.5.8
+python-dotenv>=1.0
+numpy>=2.0
 pypdf>=6.0
 streamlit>=1.65
 pytest>=9.0

@@ -1,13 +1,16 @@
-"""소설 하나를 질의 가능한 상태로 준비한다: 구조 인식 → 인물·별칭 사전 자동 추출 → 요약·스냅샷 생성.
+"""소설 하나를 질의 가능한 상태로 준비한다: 구조 인식 → 신경망 임베딩 → 인물·별칭 사전 자동 추출 → 요약·스냅샷 생성.
 
     python -m spoiler_rag.prepare                                  # .env의 SPOILER_RAG_NOVEL(기본: 샘플 소설)
+    python -m spoiler_rag.prepare --dry-run                        # API를 부르지 않고 예상 토큰·비용만 출력
+    python -m spoiler_rag.prepare --embed                          # 문단 임베딩 인덱스(Chroma) 생성 (OpenAI, 비용 발생)
     python -m spoiler_rag.prepare --novel data/novels/내소설.txt    # 다른 소설
     python -m spoiler_rag.prepare --novel data/novels/무정 --no-llm  # 나뉜 파일(PDF·txt)이 든 폴더, 구조만 확인
     python -m spoiler_rag.prepare --compare data/sample_entities.json   # 자동 사전을 정답 사전과 비교
-    python -m spoiler_rag.prepare --rebuild                        # 사전·요약을 처음부터 다시
+    python -m spoiler_rag.prepare --rebuild                        # 사전·요약·임베딩을 처음부터 다시
 
 이미 처리한 부분은 건너뛰므로 여러 번 실행해도 된다(run_app.bat이 앱 시작 전에 매번 실행한다).
 Claude 인증 정보가 없으면 사전 추출은 건너뛰고 요약은 추출식으로 만든다.
+임베딩은 비용이 드는 단계라 `--embed`를 붙였을 때만 API를 부른다. 캐시가 없으면 앱은 BM25만으로 검색한다.
 """
 
 from __future__ import annotations
@@ -16,13 +19,16 @@ import argparse
 import sys
 
 from .build_summaries import build_summaries
-from .config import NovelPaths, PATHS, paths_for
-from .corpus import chunk_corpus, load_novel
+from .config import DEFAULT_EMBEDDING_MODEL, PATHS, USAGE_LOG_PATH, NovelPaths, paths_for
+from .corpus import Corpus, load_novel, paragraph_chunks
 from .entities import EntityCatalog
 from .entity_extraction import EntityExtractionBuilder, compare_catalogs, try_create_extractor
+from .embeddings import try_create_openai_embedder
+from .index import DenseIndex
 from .llm import DEFAULT_MODEL
 from .sources import load_source
 from .summaries import ExtractiveSummarizer, Summarizer, try_create_summarizer
+from .usage import UsageLogger, describe_cost, estimate_tokens
 
 STRUCTURE_LABELS = {
     "markup": "# 권 / ## 장 표기",
@@ -59,6 +65,56 @@ def print_source_report(corpus, paths: NovelPaths) -> None:
     preview.parent.mkdir(parents=True, exist_ok=True)
     preview.write_text(text, encoding="utf-8")
     print(f"합친 본문 미리보기: {preview}  (장·문단이 제대로 나뉘었는지 확인하세요)")
+
+
+def embed_corpus(corpus: Corpus, paths: NovelPaths, model: str, run: bool, dry_run: bool, rebuild: bool) -> bool:
+    """문단 임베딩을 Chroma(`chroma/` 컬렉션 `paragraphs`)에 넣는다. 바뀐 문단만 계산한다. 최신이면 True."""
+    paragraphs = paragraph_chunks(corpus)
+    path = paths.chroma_dir
+    # 읽기만 할 때(dry-run, --embed 없음)는 인덱스가 없어도 디렉터리를 만들지 않는다.
+    index = DenseIndex(path, model) if path.exists() or (run and not dry_run) else None
+    if index is not None and rebuild and run and not dry_run:
+        index.reset()
+    todo = paragraphs if index is None or rebuild else index.missing(paragraphs)
+    print(
+        f"[임베딩] {model} · 문단 {len(paragraphs)}개 · 인덱스 재사용 {len(paragraphs) - len(todo)}개 · "
+        f"새로 계산 {len(todo)}개"
+    )
+    if not todo:
+        print("  임베딩 인덱스가 최신입니다.")
+        return True
+
+    chars = sum(len(p.text) for p in todo)
+    tokens = estimate_tokens(p.text for p in todo)
+    print(f"  예상: {chars:,}자 → 약 {tokens:,} 토큰 (글자 수 기반 어림값) · {describe_cost(model, tokens)}")
+    if dry_run:
+        print("  --dry-run: API를 호출하지 않았습니다.")
+        return False
+    if not run:
+        print("  비용이 드는 단계라 자동으로 실행하지 않습니다. 예상치를 확인한 뒤 `--embed`를 붙여 실행하세요.")
+        print("  임베딩 인덱스가 없는 동안 질문 모드는 BM25만으로 검색합니다.")
+        return False
+
+    usage = UsageLogger(USAGE_LOG_PATH)
+    embedder, reason = try_create_openai_embedder(model, usage=usage, task="embedding:corpus")
+    if embedder is None:
+        print(f"[건너뜀] 임베딩을 만들 수 없습니다: {reason}")
+        return False
+
+    def on_progress(done: int, total: int) -> None:
+        print(f"  {done}/{total} 완료 · 누적 {embedder.total_tokens:,} 토큰")
+
+    try:
+        report = index.sync(paragraphs, embedder, on_progress=on_progress)
+    except Exception as exc:
+        print(f"[중단] 임베딩 API 오류({exc.__class__.__name__}): {exc}")
+        print("       다시 실행하면 남은 문단만 이어서 계산합니다.")
+        return False
+    print(
+        f"임베딩 완료: 문단 {report.embedded}개 계산 · {report.removed}개 삭제 · 실제 {embedder.total_tokens:,} 토큰 "
+        f"(어림값 {tokens:,}) · {describe_cost(model, embedder.total_tokens)} · 저장 {path}"
+    )
+    return True
 
 
 def extract_entities(paths: NovelPaths, model: str, rebuild: bool) -> bool:
@@ -104,7 +160,7 @@ def print_comparison(paths: NovelPaths, reference_path: str) -> None:
     ref_catalog, _ = EntityCatalog.load(reference_path)
     auto_catalog, _ = EntityCatalog.load(paths.auto_entities)
     corpus = load_novel(paths.novel, paths.novel.stem)
-    chunks = chunk_corpus(corpus)
+    chunks = paragraph_chunks(corpus)
     ref_catalog.bind(corpus, chunks)
     auto_catalog.bind(corpus, chunks)
     cmp = compare_catalogs(auto_catalog, ref_catalog)
@@ -137,8 +193,11 @@ def main() -> None:
     p = argparse.ArgumentParser(description="소설 준비: 사전 자동 추출 + 요약 생성")
     p.add_argument("--novel", help="소설 파일(.txt/.pdf) 또는 나뉜 파일이 든 폴더 (기본: .env의 SPOILER_RAG_NOVEL 또는 샘플)")
     p.add_argument("--model", default=DEFAULT_MODEL)
+    p.add_argument("--embedding-model", default=DEFAULT_EMBEDDING_MODEL)
+    p.add_argument("--embed", action="store_true", help="문단 임베딩 인덱스(Chroma)를 만든다 (OpenAI API, 비용 발생)")
+    p.add_argument("--dry-run", action="store_true", help="API를 부르지 않고 예상 토큰·비용만 출력")
     p.add_argument("--no-llm", action="store_true", help="Claude를 쓰지 않음 (사전 추출 생략, 요약은 추출식)")
-    p.add_argument("--rebuild", action="store_true", help="사전과 요약을 처음부터 다시 생성")
+    p.add_argument("--rebuild", action="store_true", help="사전·요약·임베딩을 처음부터 다시 생성")
     p.add_argument("--compare", metavar="JSON", help="자동 사전을 이 정답 사전과 비교해 출력")
     args = p.parse_args()
 
@@ -152,7 +211,14 @@ def main() -> None:
     print_source_report(corpus, paths)
     print(f"파생 데이터 위치: {paths.derived_dir}\n")
 
-    # 1) 인물·별칭 사전
+    # 1) 문단 임베딩 (Chroma)
+    embed_corpus(corpus, paths, args.embedding_model, args.embed, args.dry_run, args.rebuild)
+    print()
+    if args.dry_run:
+        print("[사전·요약] --dry-run: 이 단계는 건너뜁니다 (Claude 호출·캐시 저장 없음).")
+        return
+
+    # 2) 인물·별칭 사전
     if paths.manual_entities:
         print(f"[사전] 지정된 사전을 사용합니다: {paths.manual_entities} (자동 추출 생략)")
     elif args.no_llm:
@@ -163,7 +229,7 @@ def main() -> None:
     if args.compare and paths.auto_entities.exists():
         print_comparison(paths, args.compare)
 
-    # 2) 요약·스냅샷 (사전이 바뀌었으면 사전 지문이 달라져 자동으로 다시 만든다)
+    # 3) 요약·스냅샷 (사전이 바뀌었으면 사전 지문이 달라져 자동으로 다시 만든다)
     print()
     summarizer: Summarizer = ExtractiveSummarizer()
     if not args.no_llm:

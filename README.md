@@ -1,15 +1,15 @@
 # Spoiler-safe RAG — 초기 버전
 
-## 이번 변경의 요점
+## 이번 변경의 요점 (v2 단계 1: 문단 임베딩과 Chroma)
 
-기준: 커밋 `f46e7a1` 이후(미커밋). 상세 내용은 [CHANGELOG.md](CHANGELOG.md), 데이터 흐름은 [DATA_FLOW.md](DATA_FLOW.md)를 보세요.
+상세 내용은 [CHANGELOG.md](CHANGELOG.md), 개편 설계와 진행 상황은 [CLAUDE.md](CLAUDE.md), 데이터 흐름은 [DATA_FLOW.md](DATA_FLOW.md)를 보세요.
 
-- **소설 → 응답 자동화**: 소설 파일만 넣으면 `prepare`가 장 구조 인식 → 인물·별칭 사전 추출 → 요약 생성을 하고 앱을 엽니다. 손으로 만든 사전이 필요 없습니다.
-- **파생 데이터 계층**: 원문 chunk 외에 장 요약·권 요약·인물 스냅샷이 생겼습니다. 모두 `Chunk`로 변환되어 원문과 같은 firewall·검증기를 지납니다.
-- **시점 제한 생성**: 요약과 사전 모두 장 순서로 만들고 입력을 그 장까지로 제한합니다. 사전의 오류는 "늦게 연결되는 쪽"(안전한 쪽)으로만 나도록 설계했습니다.
-- **작품별 데이터와 자동 무효화**: 파생 데이터는 `data/derived/<소설 파일 이름>/`에 저장되고, 원문이나 사전이 바뀌면 해시로 감지해 다시 만듭니다.
-- **입력 형식 확장**: 텍스트 파일 하나뿐 아니라 PDF, 그리고 여러 파일로 나뉜 소설(폴더)을 받습니다. 모두 `sources.py`가 `# 권 / ## 장` 표기 하나로 합친 뒤 기존 파싱을 그대로 탑니다.
-- **설정**: 기본 사전이 자동 추출 사전으로 바뀌었습니다. API 키와 사용할 소설은 `.env`로 지정합니다.
+- **벡터 검색 교체**: 문자 n-gram TF-IDF를 지우고 OpenAI `text-embedding-3-small` 임베딩 + Chroma로 바꿨습니다. Chroma `where={"seq": {"$lte": cutoff}}`로 점수 계산 전에 거릅니다.
+- **검색 단위 = 문단**: 근거 ID는 `P` + seq 4자리(`[P0123]`)입니다. BM25도 문단 단위입니다. (인물 스냅샷은 단계 2에서 없어질 때까지 임시로 `R0001`을 씁니다.)
+- **채널 방식 검색**: `retriever.hybrid`가 채널(`dense`, `bm25`)별 순위를 RRF로 합칩니다. 인물 사전 채널(`dict`)은 단계 5에서 붙습니다.
+- **임베딩 인덱스**: 문단 벡터를 `data/derived/<작품>/chroma/`(컬렉션 `paragraphs`)에 `text_hash`와 함께 저장하고, 바뀐 문단만 다시 계산합니다. 전체 임베딩은 비용이 들어 `prepare --embed`로만 실행합니다(`--dry-run`으로 예상 토큰 확인).
+- **API 없이도 동작**: 키나 캐시가 없으면 dense를 빼고 BM25만 쓰며, 그 사유를 화면·답변·로그에 남깁니다.
+- **사용량 기록**: 임베딩 호출의 토큰을 `data/logs/usage.jsonl`에 남깁니다.
 
 ---
 
@@ -37,8 +37,10 @@ Copy-Item .env.example .env   # 그 뒤 .env를 열어 ANTHROPIC_API_KEY 값을 
 # 명령줄
 .\.conda\python.exe -m spoiler_rag.cli --book 1 --chapter 4 "회색 기사는 누구야?"
 
-# 소설 준비: 구조 인식 → 인물·별칭 사전 자동 추출 → 요약·스냅샷 생성 (run_app.bat이 자동으로 실행)
+# 소설 준비: 구조 인식 → 신경망 임베딩 → 인물·별칭 사전 자동 추출 → 요약·스냅샷 생성 (run_app.bat이 자동으로 실행)
 .\.conda\python.exe -m spoiler_rag.prepare                                   # API 키 필요, 중간에 멈춰도 이어서 진행
+.\.conda\python.exe -m spoiler_rag.prepare --dry-run                         # API 없이 예상 토큰·비용만 출력
+.\.conda\python.exe -m spoiler_rag.prepare --embed                           # 문단 임베딩 인덱스 생성 (OPENAI_API_KEY, 비용 발생)
 .\.conda\python.exe -m spoiler_rag.prepare --compare data/sample_entities.json   # 자동 사전을 정답 사전과 비교
 .\.conda\python.exe -m spoiler_rag.prepare --rebuild                          # 사전·요약을 처음부터
 .\.conda\python.exe -m spoiler_rag.prepare --no-llm                           # API 없이 (사전 없음, 요약은 추출식)
@@ -47,7 +49,7 @@ Copy-Item .env.example .env   # 그 뒤 .env를 열어 ANTHROPIC_API_KEY 값을 
 .\.conda\python.exe -m pytest -q
 ```
 
-API 키가 없어도 앱은 동작합니다. 이때는 Claude 대신 **검색된 근거 문단**을 그대로 보여 줍니다. 다만 인물·별칭 사전은 Claude로만 추출하므로, 사전이 없으면 인물 인식·인물 상태 기능은 꺼지고 검색·요약·스포일러 경계만 동작합니다. 요약 캐시가 없으면 앱이 시작할 때 추출식 요약을 메모리에서 만들어 씁니다.
+API 키가 없어도 앱은 동작합니다. 이때는 Claude 대신 **검색된 근거 문단**을 그대로 보여 줍니다. `OPENAI_API_KEY`나 임베딩 인덱스가 없으면 검색은 BM25만 씁니다(사이드바에 사유 표시). 다만 인물·별칭 사전은 Claude로만 추출하므로, 사전이 없으면 인물 인식·인물 상태 기능은 꺼지고 검색·요약·스포일러 경계만 동작합니다. 요약 캐시가 없으면 앱이 시작할 때 추출식 요약을 메모리에서 만들어 씁니다.
 
 ## 인터페이스
 
@@ -68,8 +70,9 @@ spoiler_rag/
   sources.py               PDF·나뉜 파일(폴더) 읽기 → 하나의 # 권 / ## 장 텍스트로 합침
   entities.py              엔티티·별칭 사전, 별칭별 "알게 되는 시점(known_seq)" 계산, chunk 태깅
   entity_extraction.py     소설에서 인물·별칭 사전 자동 추출(장 순서), 정답 사전과 비교
-  index.py                 문자 n-gram TF-IDF 벡터 인덱스 + BM25 인덱스 (둘 다 pre-filter)
-  retriever.py             하이브리드(RRF) 검색, 엔티티 기반 조회, 첫 언급, 줄거리 타임라인
+  embeddings.py            임베딩 모델: OpenAIEmbedder(100개 배치, 지수 백오프), FakeEmbedder(테스트용)
+  index.py                 문단 임베딩 인덱스(Chroma) + 문단 BM25 인덱스 (둘 다 pre-filter)
+  retriever.py             채널(dense·bm25) RRF 하이브리드 검색, 엔티티 기반 조회, 첫 언급, 줄거리 타임라인
   router.py                규칙 기반 질문 유형 분류 (요약/인물/관계/첫 등장/사실)
   firewall.py              진행도 경계를 강제하는 단일 지점
   llm.py                   Claude 답변 생성 (claude-haiku-5-5)
@@ -79,16 +82,18 @@ spoiler_rag/
   verifier.py              출력 검증
   pipeline.py              전체 질의 흐름
   store.py                 진행도 저장소, 질의 로그(data/logs/queries.jsonl)
+  usage.py                 API 토큰 사용량 기록(data/logs/usage.jsonl), --dry-run 토큰·비용 어림
 data/
   sample_novel.txt         테스트용 자작 소설 (2권 8장, 저작권 문제 없음)
   sample_entities.json     손으로 만든 정답 사전 (테스트와 자동 추출 비교용)
-  derived/<소설 파일 이름>/  entities.json(자동 사전), summaries.json(요약 캐시), source_preview.txt(PDF·폴더를 합친 본문) — 재생성 가능, 커밋 제외
+  derived/<소설 파일 이름>/  entities.json(자동 사전), summaries.json(요약 캐시), chroma/(문단 임베딩 인덱스), source_preview.txt(PDF·폴더를 합친 본문) — 재생성 가능, 커밋 제외
 tests/test_spoiler_safety.py      검색·firewall·검증·메모리 격리
+tests/test_dense.py               Chroma pre-filter, 바뀐 문단만 갱신, 재시도, 키 없을 때 BM25 단독 대체
 tests/test_derived.py             요약·스냅샷의 생성 범위, 캐시 무효화, 검증 실패 처리
 tests/test_entity_extraction.py   사전 자동 추출, 일반 텍스트 입력
 tests/test_sources.py             PDF·나뉜 파일 입력
 tests/test_mujeong_eval.py        『무정』 질문 세트 회귀 평가 (data/novels/무정/ 이 있을 때만, 약 40초)
-scripts/eval_mujeong.py           『무정』 질문 33개 평가 (--llm 이면 Claude 답변까지) → docs/무정_테스트_보고서.md
+scripts/eval_mujeong.py           『무정』 질문 33개 평가 (--dense 면 신경망 임베딩, --llm 이면 Claude 답변까지) → docs/무정_테스트_보고서.md
 ```
 
 ## 스포일러 방어선
@@ -96,7 +101,7 @@ scripts/eval_mujeong.py           『무정』 질문 33개 평가 (--llm 이면
 | 단계 | 구현 |
 |---|---|
 | 색인 | 모든 chunk에 `sequence_start/end`가 있어야 하고, 위치 메타데이터가 없으면 색인 자체를 거부합니다. chunk는 장 경계를 넘지 않습니다. |
-| 1차: 검색 | 벡터·BM25 모두 점수 계산 **전에** `sequence_end <= cutoff`로 후보를 자릅니다. BM25의 문서 빈도도 허용 범위 안에서만 계산합니다. |
+| 1차: 검색 | 신경망 임베딩·BM25 모두 점수 계산 **전에** `sequence_end <= cutoff`로 후보를 자릅니다(임베딩은 허용 범위의 행만 내적). BM25의 문서 빈도도 허용 범위 안에서만 계산합니다. |
 | 1차: 별칭 | "회색 기사 → 카이든" 같은 연결은 `revealed_at` 이전에는 질의 확장·엔티티 조회에 쓰지 않습니다. |
 | 1차: firewall | 모든 검색 경로의 결과를 한 번 더 검사합니다(메타데이터 없음·경계 걸침·미래 → 차단). |
 | 2차: 생성 | `ClaudeGenerator`는 API 요청 직전에 다시 검사하고, 위반이 있으면 요청을 보내지 않고 예외를 냅니다. 프롬프트는 명세서 7.4를 따릅니다. |
@@ -141,7 +146,7 @@ scripts/eval_mujeong.py           『무정』 질문 33개 평가 (--llm 이면
 
 ## 현재 한계와 다음 단계
 
-- **임베딩**: 외부 의존성 없이 동작하는 문자 n-gram TF-IDF를 baseline으로 씁니다. 의미 검색 품질을 높이려면 `index.Embedder` 프로토콜을 구현한 다국어 임베딩 모델로 교체하세요. 벡터 IDF는 전체 원문 통계로 계산되는데, 순위에만 영향을 줄 뿐 미래 내용이 컨텍스트에 들어가지는 않습니다.
+- **임베딩**: OpenAI `text-embedding-3-small`을 씁니다. 질문마다 질문 임베딩 API를 한 번 부릅니다(같은 질문은 메모리 캐시). 키·캐시가 없으면 BM25만 쓰므로 묘사형 질문의 검색 품질이 떨어집니다. `--dry-run`의 토큰 수는 글자 수 기반 어림값이고, 단가는 `config.PRICES_USD_PER_MTOK`에 직접 넣어야 비용이 계산됩니다.
 - **줄거리 요약**: 장 요약이 24개를 넘으면 끝난 권은 권 요약으로 대체합니다. 한 권이 아주 길면 그 권의 장 요약이 모두 들어가므로, 권 안을 다시 묶는 단계(예: 부 단위)는 아직 없습니다.
 - **추출식 요약**은 원문 문장을 그대로 고르는 baseline입니다. 문장 선택이 거칠어서 자연스러운 요약은 Claude로 만들어야 합니다(`prepare`).
 - **사전 자동 추출**은 Claude가 필요하고, 장 수에 비례해 호출이 늘어납니다(장마다 1회 이상, 정체 공개 후보마다 확인 1회). 정확도는 샘플 소설에서 가짜 추출기로만 검증했고, 실제 모델 결과는 `--compare`로 확인해야 합니다. 유명한 작품은 모델이 내용을 알고 있을 수 있는데, 본문 대조와 확인 호출로 막지만 완벽한 보장은 아닙니다. "등대", "일지" 같은 짧은 일반 명사 별칭은 다른 문맥에서도 걸려 검색 잡음이 생길 수 있습니다.

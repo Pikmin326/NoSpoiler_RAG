@@ -7,12 +7,23 @@ from __future__ import annotations
 
 import streamlit as st
 
-from spoiler_rag.config import ENTITIES_PATH, LOG_PATH, NOVEL_PATH, PATHS, PROGRESS_PATH, SUMMARIES_PATH
+from spoiler_rag.config import (
+    ENTITIES_PATH,
+    LOG_PATH,
+    NOVEL_PATH,
+    PATHS,
+    PROGRESS_PATH,
+    SUMMARIES_PATH,
+    USAGE_LOG_PATH,
+)
+from spoiler_rag.index import DenseSource
 from spoiler_rag.llm import DEFAULT_MODEL, try_create_claude
 from spoiler_rag.models import Turn
 from spoiler_rag.pipeline import Answer, SpoilerSafeRAG
+from spoiler_rag.retriever import CHANNEL_LABELS
 from spoiler_rag.router import LABELS
 from spoiler_rag.store import ProgressStore
+from spoiler_rag.usage import UsageLogger
 
 USER_ID = "local"
 MODE_LABELS = {
@@ -34,7 +45,16 @@ st.set_page_config(page_title="Spoiler-safe 소설 도우미", page_icon="📖")
 @st.cache_resource
 def load_rag() -> SpoilerSafeRAG:
     generator, _ = load_generator()
-    return SpoilerSafeRAG.build(NOVEL_PATH, ENTITIES_PATH, generator=generator, log_path=LOG_PATH, summaries_path=SUMMARIES_PATH)
+    # 임베딩 인덱스(prepare --embed로 만든 Chroma)와 OPENAI_API_KEY가 있으면 신경망 임베딩을, 없으면 BM25만 쓴다.
+    dense = DenseSource.openai(PATHS.chroma_dir, usage=UsageLogger(USAGE_LOG_PATH))
+    return SpoilerSafeRAG.build(
+        NOVEL_PATH,
+        ENTITIES_PATH,
+        generator=generator,
+        log_path=LOG_PATH,
+        summaries_path=SUMMARIES_PATH,
+        dense=dense,
+    )
 
 
 @st.cache_resource
@@ -119,6 +139,11 @@ with st.sidebar:
             icon="ℹ️",
         )
 
+    channels = " + ".join(CHANNEL_LABELS[c] for c in rag.retriever.available_channels)
+    st.caption(f"검색 방식: {channels}")
+    if rag.retriever.dense is None:
+        st.caption(f"신경망 임베딩 꺼짐: {rag.retriever.dense_note}")
+
     st.divider()
     use_llm = st.toggle(
         "Claude로 답변 생성",
@@ -137,12 +162,16 @@ with st.sidebar:
 # --------------------------------------------------------------------- main
 def render_answer(answer: Answer) -> None:
     st.markdown(answer.text)
+    searched = " + ".join(CHANNEL_LABELS.get(c, c) for c in answer.channels)
     st.caption(
         f"유형: {LABELS[answer.query_type]} · {MODE_LABELS.get(answer.mode, answer.mode)} · "
-        f"근거 {len(answer.evidence)}개"
+        f"근거 {len(answer.evidence)}개" + (f" · 검색: {searched}" if searched else "")
     )
     if answer.note:
         st.caption(f"⚠️ {answer.note}")
+    if answer.retrieval_note and rag.retriever.dense is not None:
+        # 앱 시작 때부터 꺼져 있으면 사이드바에 이미 적혀 있으므로, 질문 중에 실패한 경우만 표시한다.
+        st.caption(f"⚠️ {answer.retrieval_note}")
     if answer.evidence:
         with st.expander("근거 문단 보기"):
             for c in answer.evidence:
