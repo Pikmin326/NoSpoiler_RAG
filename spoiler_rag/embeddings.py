@@ -71,7 +71,12 @@ class FakeEmbedder:
 
 
 def _is_retryable(exc: Exception) -> bool:
-    """속도 제한·서버 오류·연결 오류는 다시 시도하고, 인증·요청 형식 오류는 바로 실패시킨다."""
+    """속도 제한·서버 오류·연결 오류는 다시 시도하고, 인증·요청 형식 오류는 바로 실패시킨다.
+
+    크레딧 부족(`insufficient_quota`)도 429로 오지만 기다려도 풀리지 않으므로 다시 시도하지 않는다.
+    """
+    if getattr(exc, "code", None) == "insufficient_quota" or getattr(exc, "type", None) == "insufficient_quota":
+        return False
     status = getattr(exc, "status_code", None)
     if isinstance(status, int):
         return status in (408, 409, 429) or status >= 500

@@ -233,6 +233,17 @@ def test_openai_embedder_does_not_retry_auth_errors():
     assert sleeps == []
 
 
+def test_openai_embedder_does_not_retry_when_credits_run_out():
+    # 크레딧 부족도 429로 오지만 기다려도 풀리지 않는다.
+    out_of_credits = StatusError(429)
+    out_of_credits.code = "insufficient_quota"
+    sleeps: list[float] = []
+    emb = OpenAIEmbedder(client=FakeOpenAIClient(failures=[out_of_credits]), sleep=sleeps.append)
+    with pytest.raises(StatusError):
+        emb.embed_texts(["가"])
+    assert sleeps == []
+
+
 def test_openai_embedder_gives_up_after_max_retries():
     emb = OpenAIEmbedder(client=FakeOpenAIClient(failures=[StatusError(429)] * 3), sleep=lambda _: None, max_retries=2)
     with pytest.raises(StatusError):
