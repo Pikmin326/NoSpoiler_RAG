@@ -370,7 +370,7 @@ B → C 차이가 교수님 지적 4의 직접 근거.
 - [ ] 단계 7 평가
 - [ ] 논문
 
-- 단가(`config.PRICES_USD_PER_MTOK`, 2026-11-30 사용자 입력, 100만 토큰당 달러): `text-embedding-3-small` 0.02 / `claude-haiku-5-5` 입력 0.1·출력 0.125 / `claude-sonnet-5-5` 입력 2·출력 10. haiku 출력 단가는 사용자에게 재확인을 요청해 둠(단계 3 비용 추정 전에 확인).
+- 단가(`config.PRICES_USD_PER_MTOK`, 2026-11-30 사용자 입력, 100만 토큰당 달러): `text-embedding-3-small` 0.02 / `claude-haiku-5-5` 입력 0.1·출력 0.5 / `claude-sonnet-5-5` 입력 2·출력 10.
 
 다음 세션 시작점: **단계 2 (인물 사전 데이터 모델, API 불필요).**
 - 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 137개 통과 확인.

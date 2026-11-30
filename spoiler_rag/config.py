@@ -47,7 +47,7 @@ DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
 # None이면 --dry-run이 토큰 수만 보여 주고 비용은 "단가 미입력"으로 표시한다.
 PRICES_USD_PER_MTOK: dict[str, dict[str, float | None]] = {
     "text-embedding-3-small": {"input": 0.02},  # 2026-11-30 사용자 확인
-    "claude-haiku-5-5": {"input": 0.1, "output": 0.125},  # 2026-11-30 사용자 확인
+    "claude-haiku-5-5": {"input": 0.1, "output": 0.5},  # 2026-11-30 사용자 확인
     "claude-sonnet-5-5": {"input": 2.0, "output": 10.0},  # 2026-11-30 사용자 확인
 }
 
