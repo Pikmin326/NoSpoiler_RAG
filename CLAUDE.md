@@ -357,7 +357,7 @@ B → C 차이가 교수님 지적 4의 직접 근거.
 - [x] 단계 0: v2 설계 확정, CLAUDE.md 교체 (2026-11-26). 기존 CLAUDE.md는 `docs/archive/CLAUDE_2026-10-21.md`
 - [x] 단계 1 문단 임베딩과 Chroma (2026-11-30)
   - 구현: `embeddings.py`, `index.py`(`DenseIndex` Chroma + 문단 `BM25Index`, `DenseSource`, `check_index_path`), `corpus.paragraph_chunks`(근거 ID `P0123`), `retriever` 채널(`channel_results`, `RetrievalTrace`), `usage.py`, `prepare --dry-run`/`--embed`(비용 실행은 `--embed`일 때만), `eval_mujeong.py --dense`, python-dotenv. n-gram 삭제. 테스트 137개. 상세는 CHANGELOG.
-  - 『무정』 임베딩 완료: `data/derived/mujeong/chroma/`, 문단 1,672개, 실제 331,033 토큰(어림값이 약 12% 많음).
+  - 『무정』 임베딩 완료: `data/derived/mujeong/chroma/`, 문단 1,672개, 실제 331,033 토큰(어림값이 약 12% 많음). 단가 $0.02/100만 토큰 → 두 번 실행 합계 약 $0.013.
   - 근거 적중 16문항: 개편 전 11 → 문단 BM25 12 → 문단 dense+BM25 12 (F1 맞음, F12 틀림). 유출 0건. F12 정답 문단은 dense 60위(인물 이름에 끌림) → 단계 5 사전 채널로 다룰 대상.
   - 임시 조치: 인물 스냅샷 ID `P` → `R`(단계 2에서 스냅샷 제거 시 정리). verifier `CITATION`은 `[A-Z]\d{3,4}` 전체를 검사. 테스트용 Chroma는 임시 디렉터리(EphemeralClient는 1.5.8에서 컬렉션이 쌓이면 `Error finding id`).
   - 단계 5로 미룬 것: 근거에 같은 장 ±1문단 붙이기(§5.3), 근거별 채널 출처 기록. 단계 3 추출기부터 Claude 호출에도 `UsageLogger`를 붙인다.

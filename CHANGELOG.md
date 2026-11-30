@@ -55,6 +55,7 @@ README 최상단에는 구조적 요점만 적고, 상세한 변경 내용은 �
   - `index.check_index_path`: Windows에서 비ASCII 경로면 `UnsafeIndexPathError`로 거부. `prepare`는 dry-run에서도 미리 알리고 건너뜀. `DenseSource.build`는 인덱스를 열다 실패하면 앱을 멈추지 않고 BM25로 대체(사유 기록).
   - 크레딧 부족(`insufficient_quota`)은 429여도 재시도하지 않음.
 - 임베딩: 문단 1,672개, **실제 331,033 토큰**(어림값 372,355, 어림이 약 12% 많음). 첫 시도분(같은 토큰 수)은 위 문제로 버려져 두 번 실행했다.
+- 비용: 단가 $0.02/100만 토큰(`config.PRICES_USD_PER_MTOK`에 입력, 사용자 확인). `usage.jsonl` 기준 색인 662,066 토큰(두 번) + 질문 445 토큰 = **약 $0.013**.
 - 근거 적중 (`eval_mujeong.py`, 일반 질문 16개, 유출은 모든 구성에서 0건):
 
   | 구성 | 적중 | 틀린 문항 |

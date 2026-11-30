@@ -46,7 +46,7 @@ DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
 # 100만 토큰당 달러 단가. 최신 가격표를 보고 직접 채운다(값을 지어내지 않는다).
 # None이면 --dry-run이 토큰 수만 보여 주고 비용은 "단가 미입력"으로 표시한다.
 PRICES_USD_PER_MTOK: dict[str, dict[str, float | None]] = {
-    "text-embedding-3-small": {"input": None},
+    "text-embedding-3-small": {"input": 0.02},  # 2026-11-30 사용자 확인
     "claude-haiku-5-5": {"input": None, "output": None},
     "claude-sonnet-5-5": {"input": None, "output": None},
 }
