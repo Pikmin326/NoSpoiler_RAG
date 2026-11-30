@@ -4,7 +4,7 @@
     python -m spoiler_rag.prepare --dry-run                        # API를 부르지 않고 예상 토큰·비용만 출력
     python -m spoiler_rag.prepare --embed                          # 문단 임베딩 인덱스(Chroma) 생성 (OpenAI, 비용 발생)
     python -m spoiler_rag.prepare --novel data/novels/내소설.txt    # 다른 소설
-    python -m spoiler_rag.prepare --novel data/novels/무정 --no-llm  # 나뉜 파일(PDF·txt)이 든 폴더, 구조만 확인
+    python -m spoiler_rag.prepare --novel data/novels/mujeong --no-llm  # 나뉜 파일(PDF·txt)이 든 폴더, 구조만 확인
     python -m spoiler_rag.prepare --compare data/sample_entities.json   # 자동 사전을 정답 사전과 비교
     python -m spoiler_rag.prepare --rebuild                        # 사전·요약·임베딩을 처음부터 다시
 
@@ -24,7 +24,7 @@ from .corpus import Corpus, load_novel, paragraph_chunks
 from .entities import EntityCatalog
 from .entity_extraction import EntityExtractionBuilder, compare_catalogs, try_create_extractor
 from .embeddings import try_create_openai_embedder
-from .index import DenseIndex
+from .index import DenseIndex, UnsafeIndexPathError, check_index_path
 from .llm import DEFAULT_MODEL
 from .sources import load_source
 from .summaries import ExtractiveSummarizer, Summarizer, try_create_summarizer
@@ -71,6 +71,12 @@ def embed_corpus(corpus: Corpus, paths: NovelPaths, model: str, run: bool, dry_r
     """문단 임베딩을 Chroma(`chroma/` 컬렉션 `paragraphs`)에 넣는다. 바뀐 문단만 계산한다. 최신이면 True."""
     paragraphs = paragraph_chunks(corpus)
     path = paths.chroma_dir
+    try:
+        check_index_path(path)  # 한글 경로는 dry-run에서도 미리 알린다.
+    except UnsafeIndexPathError as exc:
+        print(f"[임베딩] 건너뜀: {exc}")
+        print("        소설 폴더·파일 이름을 영문으로 바꾸세요(예: data/novels/mujeong). 그동안 검색은 BM25만 씁니다.")
+        return False
     # 읽기만 할 때(dry-run, --embed 없음)는 인덱스가 없어도 디렉터리를 만들지 않는다.
     index = DenseIndex(path, model) if path.exists() or (run and not dry_run) else None
     if index is not None and rebuild and run and not dry_run:

@@ -85,7 +85,7 @@
 - Python 3.13, 실행 `.\.conda\python.exe`, 테스트 `.\.conda\python.exe -m pytest -q`, 앱 `run_app.bat`.
 - LLM: `claude-haiku-5-5` (Anthropic SDK, 기존 `llm.py`). 사전 추출·답변·구간 요약. 평가 정답 초안만 `claude-sonnet-5-5`.
 - 임베딩: OpenAI `text-embedding-3-small`. `.env`에 `OPENAI_API_KEY`(`.env.example`에도 항목 추가).
-- 벡터 저장: `chromadb` (PersistentClient). 작품별 경로 `data/derived/<작품>/chroma/`. 설치 시 Python 3.13 호환 버전을 먼저 확인한다(Book_Talker2는 1.5.8 사용).
+- 벡터 저장: `chromadb==1.5.8` (PersistentClient). 작품별 경로 `data/derived/<작품>/chroma/`. **소설 폴더·파일 이름은 영문이어야 한다**: Windows에서 chromadb는 한글 경로에 벡터 파일을 쓰지 못하고 오류도 내지 않는다(2026-11-30 확인, `index.check_index_path`가 거부). 그래서 『무정』은 `data/novels/mujeong`, `data/derived/mujeong/`이다.
 - 신규 의존성: `chromadb`, `openai`, `python-dotenv`. 기존: `anthropic`, `pypdf`, `streamlit`, `pytest`.
 - 쓰지 않는 것: LangChain·LlamaIndex, Graph DB, kiwipiepy, 별도 프론트엔드 프레임워크.
 
@@ -346,7 +346,7 @@ B → C 차이가 교수님 지적 4의 직접 근거.
 
 ## 12. 알아둘 점 (기존 구현)
 - `data/derived/`, `data/progress.json`, `data/logs/`, `data/novels/`, `docs/`는 `.gitignore`에 있다. Chroma 디렉터리도 `data/derived/` 아래라 커밋되지 않는다.
-- 『무정』 PDF: 장 구분 기호가 pypdf에서 `/g0 /g0`으로 나옴, 넓은 띄어쓰기·낱말 중간 줄바꿈 → `sources.fix_wide_spacing`, `LineJoiner`로 처리됨. 1권 126장, 문단 1,672개, 약 32만 자.
+- 『무정』 PDF(`data/novels/mujeong/`): 장 구분 기호가 pypdf에서 `/g0 /g0`으로 나옴, 넓은 띄어쓰기·낱말 중간 줄바꿈 → `sources.fix_wide_spacing`, `LineJoiner`로 처리됨. 1권 126장, 문단 1,672개, 약 32만 자.
 - 『무정』의 현재 요약 캐시는 추출식(LLM 미사용)이고, 인물 사전은 아직 한 번도 생성하지 않았다.
 - "형식"(인물/일반 명사), "우선"(인물/부사)처럼 이름이 일반 낱말과 겹친다. 이름 인식은 사전 표기 기준이지만 오인식 가능성이 있으므로 테스트에 넣는다.
 - 테스트는 `config.SAMPLE_NOVEL_PATH` 등 샘플 경로 상수를 써야 한다(`.env` 영향 배제).
@@ -355,13 +355,13 @@ B → C 차이가 교수님 지적 4의 직접 근거.
 
 ## 현재 상태 (세션마다 갱신)
 - [x] 단계 0: v2 설계 확정, CLAUDE.md 교체 (2026-11-26). 기존 CLAUDE.md는 `docs/archive/CLAUDE_2026-10-21.md`
-- [~] 단계 1 문단 임베딩과 Chroma — **코드·테스트 완료, 커밋됨 (2026-11-30). 『무정』 실측만 남음**
-  - 구현: `embeddings.py`, `index.py`(`DenseIndex` Chroma + 문단 `BM25Index`, `DenseSource`), `corpus.paragraph_chunks`(근거 ID `P0123`), `retriever` 채널(`channel_results`, `RetrievalTrace`), `usage.py`, `prepare --dry-run`/`--embed`(비용 실행은 `--embed`일 때만), `eval_mujeong.py --dense`, python-dotenv, 앱 검색 방식 표시. n-gram 삭제. 테스트 134개 통과. 상세는 CHANGELOG.
-  - 임시 조치: 인물 스냅샷 ID `P` → `R`(문단 ID와 충돌 방지, 단계 2에서 스냅샷 제거 시 함께 정리). verifier `CITATION`은 `[A-Z]\d{3,4}` 전체를 검사.
-  - 테스트용 Chroma는 임시 디렉터리 PersistentClient(EphemeralClient는 1.5.8에서 컬렉션이 쌓이면 `Error finding id`).
-  - 수치: 『무정』 문단 1,672개·321,564자 → 어림 약 37만 토큰. 문단 BM25 단독 근거 적중 12/16(F1·F4·F10·R2 실패). F10은 라우터 문제(단계 4).
-  - **남은 일:** 사용자가 `.env`에 `OPENAI_API_KEY` 추가(+ `config.PRICES_USD_PER_MTOK` 단가 입력 선택) → dry-run 수치로 승인 → `.\.conda\python.exe -m spoiler_rag.prepare --novel data/novels/무정 --embed` → `.\.conda\python.exe scripts\eval_mujeong.py --dense`로 F1~F12 근거 적중 확인(특히 F9·F12) → CHANGELOG·여기 기록 → 체크.
-  - 단계 5로 미룬 것: 근거에 같은 장 ±1문단 붙이기(§5.3), 근거별 채널 출처 기록. Claude 호출의 토큰 기록은 단계 3 추출기부터 `UsageLogger`를 붙인다.
+- [x] 단계 1 문단 임베딩과 Chroma (2026-11-30)
+  - 구현: `embeddings.py`, `index.py`(`DenseIndex` Chroma + 문단 `BM25Index`, `DenseSource`, `check_index_path`), `corpus.paragraph_chunks`(근거 ID `P0123`), `retriever` 채널(`channel_results`, `RetrievalTrace`), `usage.py`, `prepare --dry-run`/`--embed`(비용 실행은 `--embed`일 때만), `eval_mujeong.py --dense`, python-dotenv. n-gram 삭제. 테스트 137개. 상세는 CHANGELOG.
+  - 『무정』 임베딩 완료: `data/derived/mujeong/chroma/`, 문단 1,672개, 실제 331,033 토큰(어림값이 약 12% 많음).
+  - 근거 적중 16문항: 개편 전 11 → 문단 BM25 12 → 문단 dense+BM25 12 (F1 맞음, F12 틀림). 유출 0건. F12 정답 문단은 dense 60위(인물 이름에 끌림) → 단계 5 사전 채널로 다룰 대상.
+  - 임시 조치: 인물 스냅샷 ID `P` → `R`(단계 2에서 스냅샷 제거 시 정리). verifier `CITATION`은 `[A-Z]\d{3,4}` 전체를 검사. 테스트용 Chroma는 임시 디렉터리(EphemeralClient는 1.5.8에서 컬렉션이 쌓이면 `Error finding id`).
+  - 단계 5로 미룬 것: 근거에 같은 장 ±1문단 붙이기(§5.3), 근거별 채널 출처 기록. 단계 3 추출기부터 Claude 호출에도 `UsageLogger`를 붙인다.
+  - 앱에서 『무정』을 쓰려면 `.env`에 `SPOILER_RAG_NOVEL=data/novels/mujeong` (화면의 작품 제목은 폴더 이름 `mujeong`으로 보임. 사전 메타데이터의 `series_title`로 바꿀 수 있음).
 - [ ] 단계 2 인물 사전 데이터 모델
 - [ ] 단계 3 사전 추출
 - [ ] 단계 4 질문 유형 판별
@@ -370,4 +370,4 @@ B → C 차이가 교수님 지적 4의 직접 근거.
 - [ ] 단계 7 평가
 - [ ] 논문
 
-다음 세션 시작점: **단계 1 마무리(『무정』 임베딩 실측, 키·승인 필요) → 단계 2.** 단계 2는 API가 필요 없어 키를 기다리는 동안 먼저 해도 된다.
+다음 세션 시작점: **단계 2 (인물 사전 데이터 모델, API 불필요).**

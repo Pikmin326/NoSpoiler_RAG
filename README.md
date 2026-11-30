@@ -92,7 +92,7 @@ tests/test_dense.py               Chroma pre-filter, 바뀐 문단만 갱신, �
 tests/test_derived.py             요약·스냅샷의 생성 범위, 캐시 무효화, 검증 실패 처리
 tests/test_entity_extraction.py   사전 자동 추출, 일반 텍스트 입력
 tests/test_sources.py             PDF·나뉜 파일 입력
-tests/test_mujeong_eval.py        『무정』 질문 세트 회귀 평가 (data/novels/무정/ 이 있을 때만, 약 40초)
+tests/test_mujeong_eval.py        『무정』 질문 세트 회귀 평가 (data/novels/mujeong/ 이 있을 때만, 약 40초)
 scripts/eval_mujeong.py           『무정』 질문 33개 평가 (--dense 면 신경망 임베딩, --llm 이면 Claude 답변까지) → docs/무정_테스트_보고서.md
 ```
 
@@ -138,7 +138,7 @@ scripts/eval_mujeong.py           『무정』 질문 33개 평가 (--dense 면 
    - **텍스트 파일**(UTF-8 또는 CP949): 문단은 빈 줄로 구분합니다. 장 제목 줄("제1장 …", "1장", "Chapter 1", "프롤로그")이 있으면 자동으로 인식합니다. 권까지 나누려면 `# 1권 제목` / `## 1장 제목` 표기를 씁니다. 장 제목이 전혀 없으면 30문단씩 자동으로 나눕니다.
    - **PDF 파일**: 장 사이의 구분 기호(◆, * * *, 글꼴에 없는 기호 등) 또는 장 제목 줄로 장을 나눕니다. 쪽마다 반복되는 머리글·바닥글과 첫 구분선 앞의 짧은 머리말은 빼고, 쪽 너비에서 끊긴 줄은 문단으로 다시 잇습니다. 위키문헌에서 인쇄한 PDF(예: 『무정』)는 장 구분 기호, 넓게 뽑힌 띄어쓰기, 낱말 중간 줄바꿈까지 맞춰 두었습니다.
    - **나뉜 파일**: 파일들을 한 폴더에 넣고 폴더를 지정합니다(.txt와 .pdf 섞어도 됨). 파일 이름의 숫자 순서로 읽습니다(`무정2_…`가 `무정10_…`보다 앞). 한 작품을 나눈 파일이면 장 번호를 파일을 넘어 이어 매기고, 파일마다 장 번호가 1부터 다시 시작하면 파일 하나를 한 권으로 봅니다.
-2. `.env`에 `SPOILER_RAG_NOVEL=data/novels/파일이름.txt`(또는 `.pdf`, 또는 폴더 `data/novels/무정`)를 적습니다.
+2. `.env`에 `SPOILER_RAG_NOVEL=data/novels/파일이름.txt`(또는 `.pdf`, 또는 폴더 `data/novels/mujeong`)를 적습니다. **폴더·파일 이름은 영문으로 하세요.** Windows에서 chromadb가 한글 경로에 임베딩 인덱스를 저장하지 못합니다(오류 없이 실패해 다음 실행에서 깨짐). `prepare`는 이런 경로를 만나면 임베딩을 거부합니다.
 3. 먼저 구조만 확인합니다: `.\.conda\python.exe -m spoiler_rag.prepare --no-llm`. 파일별 장 범위, 본문에서 뺀 줄, 확인이 필요한 파일(파일 이름의 "1장~20장"과 나눈 장 수가 다른 경우)이 출력되고, 합친 본문이 `data/derived/<이름>/source_preview.txt`에 저장됩니다.
 4. `run_app.bat`을 더블클릭합니다. 인물·별칭 사전과 요약이 자동으로 만들어진 뒤 앱이 열립니다.
 

@@ -164,6 +164,22 @@ def test_existing_index_is_used_without_embedding_paragraphs(tmp_path):
     assert index is not None and emb.calls == []
 
 
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows 전용 chromadb 문제")
+def test_non_ascii_index_path_is_rejected_instead_of_silently_breaking(tmp_path):
+    from spoiler_rag.index import UnsafeIndexPathError
+
+    with pytest.raises(UnsafeIndexPathError):
+        DenseIndex(tmp_path / "무정" / "chroma", "m")
+    assert not (tmp_path / "무정").exists()
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows 전용 chromadb 문제")
+def test_index_that_cannot_be_opened_falls_back_to_bm25(tmp_path):
+    source = DenseSource(FakeEmbedder(), tmp_path / "무정" / "chroma", embed_missing=True)
+    index, reason = source.build(make_paragraphs(["가"]))
+    assert index is None and "열 수 없습니다" in reason
+
+
 def test_dense_source_without_embedder_reports_reason():
     index, reason = DenseSource(None, reason="OPENAI_API_KEY가 설정되어 있지 않습니다.").build(make_paragraphs(["가"]))
     assert index is None and "OPENAI_API_KEY" in reason

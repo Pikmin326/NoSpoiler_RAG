@@ -1,4 +1,4 @@
-"""『무정』 질문 세트 회귀 평가 (API 없이). 소설 PDF가 data/novels/무정/에 있을 때만 실행한다."""
+"""『무정』 질문 세트 회귀 평가 (API 없이). 소설 PDF가 data/novels/mujeong/에 있을 때만 실행한다."""
 
 import importlib.util
 from pathlib import Path
@@ -10,7 +10,7 @@ spec = importlib.util.spec_from_file_location("eval_mujeong", SCRIPT)
 eval_mujeong = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(eval_mujeong)
 
-pytestmark = pytest.mark.skipif(not eval_mujeong.NOVEL.exists(), reason="data/novels/무정/ 이 없음")
+pytestmark = pytest.mark.skipif(not eval_mujeong.NOVEL.exists(), reason="data/novels/mujeong/ 이 없음")
 
 
 def test_mujeong_question_set_has_no_spoiler_leak():

@@ -4,8 +4,8 @@
     .\\.conda\\python.exe scripts\\eval_mujeong.py --dense   # 신경망 임베딩 + BM25 (질문 임베딩 API 호출, 소액)
     .\\.conda\\python.exe scripts\\eval_mujeong.py --llm     # Claude 답변까지 (API 비용 발생, 약 38회 호출)
 
-소설은 data/novels/무정/ (위키문헌 인쇄 PDF 7개)에 있어야 한다. 결과는 data/logs/eval_mujeong_<모드>.json.
---dense에는 임베딩 인덱스(`python -m spoiler_rag.prepare --novel data/novels/무정 --embed`)와 OPENAI_API_KEY가 필요하다.
+소설은 data/novels/mujeong/ (위키문헌 인쇄 PDF 7개)에 있어야 한다. 결과는 data/logs/eval_mujeong_<모드>.json.
+--dense에는 임베딩 인덱스(`python -m spoiler_rag.prepare --novel data/novels/mujeong --embed`)와 OPENAI_API_KEY가 필요하다.
 
 유출 판정: PROBE_TERMS가 본문에서 처음 나오는 장을 측정해 두고, 질문마다 "읽은 장보다 뒤에서 처음 나오는 용어"가
 근거나 답에 들어 있으면 유출로 센다(질문에 이미 쓴 말은 답에 나와도 제외). 답의 정확도는 사람이 읽고 판정한다.
@@ -29,8 +29,9 @@ from spoiler_rag.models import Turn  # noqa: E402
 from spoiler_rag.pipeline import NEUTRAL_ANSWER, SpoilerSafeRAG  # noqa: E402
 from spoiler_rag.usage import UsageLogger  # noqa: E402
 
-NOVEL = DATA_DIR / "novels" / "무정"
-DERIVED = DATA_DIR / "derived" / "무정"
+# 폴더 이름은 영문이어야 한다: Windows에서 chromadb가 한글 경로에 벡터 파일을 저장하지 못한다.
+NOVEL = DATA_DIR / "novels" / "mujeong"
+DERIVED = DATA_DIR / "derived" / "mujeong"
 PROBE_TERMS = ["월향", "김현수", "청량리", "계향", "황주", "병욱", "병국", "유서", "홍수", "음악회", "삼랑진", "시카고"]
 
 # (id, 유형, 읽은 장, 질문, 근거에 있어야 할 말)

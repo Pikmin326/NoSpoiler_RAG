@@ -16,6 +16,7 @@ import atexit
 import bisect
 import hashlib
 import math
+import os
 import shutil
 import tempfile
 from collections import Counter, OrderedDict
@@ -52,10 +53,28 @@ def _temp_dir() -> Path:
     return d
 
 
+class UnsafeIndexPathError(ValueError):
+    """Chroma가 이 경로에 벡터 파일을 제대로 쓰지 못한다."""
+
+
+def check_index_path(path: Path) -> None:
+    """Windows에서 경로에 한글 등 비ASCII 문자가 있으면 거부한다.
+
+    chromadb 1.5.8(내부 HNSW 라이브러리)은 이런 경로에 벡터 파일(data_level0.bin 등)을 쓰지 못하는데
+    오류를 내지 않는다. 쓰기는 성공한 것처럼 보이고 다음 프로세스에서 'Error loading hnsw index'로 실패한다.
+    """
+    if os.name == "nt" and not str(path.resolve()).isascii():
+        raise UnsafeIndexPathError(
+            f"Chroma 인덱스 경로에 영문·숫자가 아닌 문자가 있습니다: {path} "
+            "(Windows에서 chromadb가 벡터 파일을 저장하지 못합니다)"
+        )
+
+
 def _chroma_client(path: Path):
     import chromadb
     from chromadb.config import Settings
 
+    check_index_path(path)
     path.mkdir(parents=True, exist_ok=True)
     # 사용 통계(텔레메트리)를 외부로 보내지 않는다.
     return chromadb.PersistentClient(path=str(path), settings=Settings(anonymized_telemetry=False))
@@ -225,13 +244,16 @@ class DenseSource:
             return None, self.reason or "신경망 임베딩이 설정되지 않았습니다."
         if self.path is not None and not self.embed_missing and not self.path.exists():
             return None, "임베딩 인덱스가 없습니다. `python -m spoiler_rag.prepare --embed`로 만드세요."
-        index = DenseIndex(self.path, self.embedder.model)
-        missing = index.missing(paragraphs)
-        if missing:
-            if not self.embed_missing:
-                where = "인덱스가 비어 있습니다" if not index.count() else f"인덱스에 없는 문단 {len(missing)}개"
-                return None, f"임베딩 {where}. `python -m spoiler_rag.prepare --embed`로 만드세요."
-            index.sync(paragraphs, self.embedder)
+        try:
+            index = DenseIndex(self.path, self.embedder.model)
+            missing = index.missing(paragraphs)
+            if missing:
+                if not self.embed_missing:
+                    where = "인덱스가 비어 있습니다" if not index.count() else f"인덱스에 없는 문단 {len(missing)}개"
+                    return None, f"임베딩 {where}. `python -m spoiler_rag.prepare --embed`로 만드세요."
+                index.sync(paragraphs, self.embedder)
+        except Exception as exc:  # 인덱스가 깨졌거나 경로를 쓸 수 없으면 앱은 BM25로 계속 동작한다.
+            return None, f"임베딩 인덱스를 열 수 없습니다({exc.__class__.__name__}): {exc}"
         return index.attach(self.embedder), ""
 
 

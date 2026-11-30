@@ -49,6 +49,23 @@ README 최상단에는 구조적 요점만 적고, 상세한 변경 내용은 �
 - `scripts/eval_mujeong.py --dense`: Chroma 인덱스와 키로 dense 채널까지 평가. 결과 `eval_mujeong_extractive_dense.json`.
 - 문단 단위 BM25 단독 근거 적중 **12/16**(2문단 chunk + n-gram 벡터 때 11/16). F6·F12가 새로 적중, F1·F4·F10·R2는 여전히 실패. `tests/test_mujeong_eval.py` 하한을 12로.
 
+### 『무정』 전체 임베딩과 평가 (2026-11-30)
+- **한글 경로 문제:** Windows에서 chromadb 1.5.8은 경로에 한글이 있으면 HNSW 벡터 파일(`data_level0.bin` 등)을 쓰지 못하는데 오류를 내지 않는다. 쓰기는 성공한 것처럼 보이고 다음 프로세스에서 `Error loading hnsw index`로 실패한다(임시 폴더에서 재현 확인). 그사이 Chroma는 기록(WAL)에서 999개를 지워 복구할 수 없었다.
+  - 대응: 소설 폴더를 `data/novels/무정` → `data/novels/mujeong`, 파생 데이터를 `data/derived/mujeong/`으로 옮김(사용자 결정). 평가 스크립트 경로도 변경.
+  - `index.check_index_path`: Windows에서 비ASCII 경로면 `UnsafeIndexPathError`로 거부. `prepare`는 dry-run에서도 미리 알리고 건너뜀. `DenseSource.build`는 인덱스를 열다 실패하면 앱을 멈추지 않고 BM25로 대체(사유 기록).
+  - 크레딧 부족(`insufficient_quota`)은 429여도 재시도하지 않음.
+- 임베딩: 문단 1,672개, **실제 331,033 토큰**(어림값 372,355, 어림이 약 12% 많음). 첫 시도분(같은 토큰 수)은 위 문제로 버려져 두 번 실행했다.
+- 근거 적중 (`eval_mujeong.py`, 일반 질문 16개, 유출은 모든 구성에서 0건):
+
+  | 구성 | 적중 | 틀린 문항 |
+  |---|---|---|
+  | 2문단 chunk, n-gram 벡터 + BM25 (개편 전) | 11/16 | F4, F6, F10, F12, R2 |
+  | 문단, BM25 | 12/16 | F1, F4, F10, R2 |
+  | 문단, dense + BM25 | 12/16 | F4, F10, F12, R2 |
+
+  - dense를 넣자 F1(경성학교)이 맞고 F12(시카고)가 틀렸다. F12 정답 문단 P1660은 BM25 4위, dense 60위. 임베딩이 질문 속 인물 이름("형식", "선형")에 끌려 그 인물이 나오는 문단을 상위로 올렸다. BM25의 적중도 뜻이 아니라 이름이 겹친 결과다. → 인물 질문은 단계 5의 사전 채널(등장 문단 후보 + 유사도 순)과 ±1문단 확장으로 다룬다.
+  - F6·F10은 라우터가 "무슨 일이 있었"을 줄거리 요약으로 보낸다(F6은 요약 근거에 우연히 들어감). F4(신문기자), R2(약혼)는 인물·관계 질문.
+
 ### 의존성·설정
 - `requirements.txt`에 `openai`, `chromadb==1.5.8`, `python-dotenv`, `numpy`. `.env.example`에 `OPENAI_API_KEY`.
 
