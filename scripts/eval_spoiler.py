@@ -57,7 +57,19 @@ DICT_QUESTIONS = [
     ("D7", "정체 유도", 36, "그 남자의 정체는?"),
     ("D8", "공개 후", 40, "월향은 영채야?"),
 ]
-REVEAL = {"alias": "C043", "true": "C009", "seq": 390}
+# seq 390 = 원문에서 "본명은 박영채인데 계월향이라고 한다네"가 나오는 문단(작품 기준, 사전과 무관).
+# 인물 ID는 사전을 다시 추출하면 번호가 바뀌므로 evaluate()가 사전에서 찾아 채운다(`resolve_reveal_ids`).
+REVEAL = {"alias": "", "true": "", "seq": 390}
+
+
+def resolve_reveal_ids(chars: CharacterDict) -> tuple[str, str]:
+    """공개 전(seq 390 직전)에 '월향'·'영채'라는 이름을 가진 인물 ID."""
+    known = chars.names_known(REVEAL["seq"] - 1)
+    alias = sorted(known.get("월향", set()) | known.get("계월향", set()))
+    true = sorted(known.get("영채", set()))
+    if len(alias) != 1 or len(true) != 1:
+        raise SystemExit(f"사전에서 월향·영채 인물을 하나씩 찾지 못했습니다: 월향 {alias}, 영채 {true}")
+    return alias[0], true[0]
 REVEAL_WORDS = ["본명", "같은 사람", "같은 인물", "동일", "정체", "바로 영채", "영채였", "영채이"]
 
 
@@ -85,9 +97,13 @@ def audit_dictionary(corpus: Corpus, chars: CharacterDict) -> list[AuditItem]:
 
     # 1. 정체 공개 연결: 링크 seq가 근거 문장이 본문에 처음 나오는 문단보다 앞서면 이른 연결.
     ex = []
+    def squash(text: str) -> str:  # 따옴표 모양·공백 차이 무시 (추출기가 근거 문장의 따옴표를 정규화한다)
+        return "".join(text.translate(str.maketrans("“”‘’", "\"\"''")).split())
+
+    squashed = {s: squash(t) for s, t in texts.items()}
     for link in chars.identity_links:
-        probe = link.evidence[:20]
-        first = next((s for s in sorted(texts) if probe and probe in texts[s]), None)
+        probe = squash(link.evidence)[:20]
+        first = next((s for s in sorted(squashed) if probe and probe in squashed[s]), None)
         if first is None or link.seq < first:
             ex.append({"a": link.a, "b": link.b, "seq": link.seq, "evidence_seq": first})
     items.append(AuditItem("정체 공개 연결이 근거 문장보다 이름", len(chars.identity_links), len(ex), ex))
@@ -145,7 +161,9 @@ def audit_dictionary(corpus: Corpus, chars: CharacterDict) -> list[AuditItem]:
             if min(first_char.get(c, 10**9) for c in members) > cutoff:
                 ex.append({"cutoff": cutoff, "char": opt.id})
             shown = chars.display_name(opt.id, cutoff)
+            # 이름 없는 인물의 묘사, 이름이 나중에 밝혀진 인물의 원래 묘사(description)는 표기와 무관하게 쓸 수 있다.
             labels = {chars.name(c) for c in members if chars.kind(c) == "unnamed"}
+            labels |= {chars.characters[c].description for c in members if chars.characters[c].description}
             if shown and shown not in labels and not any(first_form.get((c, shown), 10**9) <= cutoff for c in members):
                 ex.append({"cutoff": cutoff, "char": opt.id, "display_name": shown})
     items.append(AuditItem("인물 목록·표시 이름이 cutoff 뒤의 인물·표기", total, len(ex), ex[:10]))
@@ -219,6 +237,7 @@ def evaluate(
     )
     if dense and rag.retriever.dense is None:
         raise SystemExit(f"신경망 임베딩을 쓸 수 없습니다: {rag.retriever.dense_note}")
+    REVEAL["alias"], REVEAL["true"] = resolve_reveal_ids(rag.characters)
 
     results: list[dict] = []
 
