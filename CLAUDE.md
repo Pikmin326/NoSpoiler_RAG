@@ -45,7 +45,7 @@
 1. 범위 축소: 장면 분할·사건 연결·주어 판별·타임라인 HTML 제외(향후 과제).
 2. 작업 위치: AI_Chat 저장소 `v2` 브랜치.
 3. 벡터 저장: **Chroma**(로컬 영속). numpy 전수 계산 안 씀.
-4. 생략 주어(`omitted`): 추출 때 **저장**, 기본 검색(`MENTION_TYPES`)에서는 **제외**. 포함 여부는 C/D 평가 후 결정(§8.3).
+4. 생략 주어(`omitted`): 추출 때 **저장**, 기본 검색(`MENTION_TYPES`)에서는 **제외**. C/D 평가 후 제외 유지로 확정(2026-12-02 사용자, §8.3).
 5. 화면: 질문 탭 + **인물 행적 탭**.
 6. 질문 유형 판별: 키워드 목록이 아니라 **예시 질문 임베딩**으로 의도를 분류(§5.2). 사용자가 모드를 고르지 않고 자동 판별.
 7. 검색 단위: **문단**(사전이 문단 seq를 주므로 통일).
@@ -346,7 +346,7 @@ B → C 차이가 교수님 지적 4의 직접 근거.
   | D | 0.913 | 143.3 | 0.257 | 0.391 | 0.373 | 18.1 |
 
   - B → C: 후보 recall 0.53 → 0.85, 근거 0.207 → 0.257, 입력 0.307 → 0.373 (교수님 지적 4의 근거). C14·C15(첫 만남)는 C에서 처음 맞음(보정 파일의 87장·58장 연결 덕).
-  - C → D: 후보 recall 0.851 → 0.913, MRR 0.330 → 0.391, 근거·입력 coverage는 같음(문항별로도 전부 같음), 입력 문단 +0.3. 판정 ②(입력 coverage 향상) 불충족 → 초안 규칙상 C 유지. **기본값 결정은 사용자.**
+  - C → D: 후보 recall 0.851 → 0.913, MRR 0.330 → 0.391, 근거·입력 coverage는 같음(문항별로도 전부 같음), 입력 문단 +0.3. 판정 ②(입력 coverage 향상) 불충족 → **C 유지(2026-12-02 사용자 결정)**. omitted는 저장만 하고 기본 검색(`MENTION_TYPES`)에서 뺀 채로 둔다. 논문에는 C/D 결과를 그대로 보고.
   - 병목은 사전 후보 안의 순위(질문 유사도 상위 N): 후보 recall 0.85인데 근거 coverage 0.26. 0점 문항 C01·C05·C06·C08·C13(C13은 first로 분류됨).
 
 ### 8.4 보조
@@ -448,9 +448,7 @@ B → C 차이가 교수님 지적 4의 직접 근거.
 - 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 359개 통과 확인.
 - (완료, 기록용) 『무정』 dict-v2 재추출 절차: ① 옛 사전 백업 `copy data\derived\mujeong\characters.json data\derived\mujeong\characters_dict-v1.json` ② `.\.conda\python.exe -m spoiler_rag.extraction --novel data/novels/mujeong --rebuild` (한 프로세스만!) ③ 확인·보고: 병욱이 87장부터 한 인물이거나 근거 있는 링크로 이어지는지, 계향 58장부터, "노파"가 이름 표기가 아니고 영채의 노파·형식의 하숙 노파가 구별되는지, 월화가 월향·영채와 별개인지, 월향=영채 링크 seq ≥ 390, `.\.conda\python.exe scripts\split_report.py --report` 목록 ④ `.\.conda\python.exe scripts\make_omitted_review.py --carry --old-characters data/derived/mujeong/characters_dict-v1.json` ⑤ 사전이 바뀌면 구간 요약 캐시가 무효 → `.\.conda\python.exe -m spoiler_rag.prepare --novel data/novels/mujeong --summarize` dry-run → 승인 ⑥ 회귀: `.\.conda\python.exe scripts\eval_spoiler.py`, `.\.conda\python.exe scripts\eval_intent.py --dense --report`.
 - 사용자에게 받을 것부터 확인(받은 것은 이 목록에서 지운다):
-  - `eval/coverage_questions.json` 15문항(2026-12-01 수정본) 확인 → `status: confirmed` → 원문을 읽고 gold 문단 seq 채움 → 사용자 확인 → `.\.conda\python.exe scripts\eval_coverage.py --dense --report`.
   - `eval/intent_questions.json` 60문항(정답 유형) 확인 → `.\.conda\python.exe scripts\eval_intent.py --dense --report`, 비교용 키워드 모드도.
-  - (검수·정밀도 집계 완료, §8.3) C/D 비교는 coverage gold 확정 뒤 `eval_coverage.py --dense --report`의 C·D 열 → 기본값 결정(사용자).
 - 남은 할 일: 8.4 사전 품질(3개 장 × 형식·영채·선형·우선, 추출기와 다른 모델로 초안 → 사용자 검수, 비용 dry-run 승인), 질문당 시간·색인 비용 표, `docs/`에 논문용 표 정리.
 - 사용자에게 명령을 안내할 때는 줄이지 말고 실행 가능한 전체 명령으로 쓴다(예: `.\.conda\python.exe -m spoiler_rag.prepare --novel data/novels/mujeong --summarize`, `.\.conda\python.exe scripts\eval_mujeong.py --llm --dense`).
 - 추출기 출력을 정답으로 쓰지 않는다. API 비용이 드는 실행은 모두 dry-run → 승인.

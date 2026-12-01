@@ -54,7 +54,7 @@ README 최상단에는 구조적 요점만 적고, 상세한 변경 내용은 �
 
 ### coverage A~D (gold 사용자 확정, 2026-12-02)
 - `eval/coverage_questions.json` status confirmed, gold 88문단(원문을 읽고 정함, 추출기 출력 안 씀).
-- 결과(`docs/평가_coverage_dense.md`): 근거 coverage A 0.194 · B 0.207 · C 0.257 · D 0.257, 입력 coverage A 0.308 · B 0.307 · C 0.373 · D 0.373, 사전 후보 recall B 0.530 · C 0.851 · D 0.913, MRR C 0.330 · D 0.391. B → C가 대명사·묘사 보완의 효과, C → D는 순위(MRR)만 오르고 coverage는 같음. 후보 recall에 비해 근거 coverage가 낮아 사전 후보 안의 순위가 병목.
+- 결과(`docs/평가_coverage_dense.md`): 근거 coverage A 0.194 · B 0.207 · C 0.257 · D 0.257, 입력 coverage A 0.308 · B 0.307 · C 0.373 · D 0.373, 사전 후보 recall B 0.530 · C 0.851 · D 0.913, MRR C 0.330 · D 0.391. B → C가 대명사·묘사 보완의 효과, C → D는 순위(MRR)만 오르고 coverage는 같음 → 기본값 C 유지(사용자 결정, omitted는 저장만). 후보 recall에 비해 근거 coverage가 낮아 사전 후보 안의 순위가 병목.
 
 ### 사전 보정 파일과 분리 의심 보고서
 - `data/derived/<작품>/character_fixes.json`(`characters.apply_fixes`): `splits`(표기·문단으로 mention을 다른/새 인물로 옮김), `unlinks`, `links`(kind=fix). 항목마다 seq·근거 문장 필수, `bind` 때 근거 문장이 그 문단에 있는지 확인. `CharacterDict.load`가 같은 폴더의 파일을 자동 적용하고 `fixes`(FixReport)에 적용 건수·건너뜀·불일치를 남긴다. `answer.load_sources`가 실행 기록(stderr)에 남긴다(화면에는 내지 않음).
