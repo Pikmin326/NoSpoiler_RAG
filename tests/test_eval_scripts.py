@@ -116,3 +116,63 @@ def test_omitted_precision_counts_explicit_subject_as_linked():
     s = omitted_precision.aggregate(rows, chars)
     assert s["strict"] == "1/3 = 0.333" and s["linked"] == "2/3 = 0.667"
     assert s["alone"] == "2/3" and s["dict_omitted_alone"] == 2
+
+
+eval_answers = load("eval_answers")
+
+
+def test_answer_questions_match_v1_and_coverage():
+    qs = eval_answers.load_questions()
+    general = [q for q in qs if q["set"] == "general"]
+    character = [q for q in qs if q["set"] == "character"]
+    assert len(qs) == 31 and len(general) == 16 and len(character) == 15
+    assert {q["id"] for q in general} == set(eval_answers.V1)  # 개편 전 보고서와 같은 16문항
+    assert all(q["gold"] for q in character) and all(q["expect"] for q in general)
+
+
+def test_answer_eval_runs_with_fake_generator(tmp_path):
+    qs = {q["id"]: q for q in eval_answers.load_questions()}
+    picked = [qs["F1"], qs["C02"]]
+    fake = eval_answers.eval_mujeong.DryRunGenerator()  # Claude 대신 프롬프트만 재는 가짜 (API 없음)
+    report = eval_answers.evaluate(picked, fake, dense=False, model="claude-haiku-5-5")
+    rows = report["results"]
+    assert [r["id"] for r in rows] == ["F1", "C02"]
+    assert report["summary"]["out_of_range"] == 0 and len(fake.prompts) == 2
+    from spoiler_rag.corpus import load_novel
+
+    for r in rows:
+        assert r["mode"] == "llm" and r["evidence"] and r["api_calls"] == 0 and r["cost_usd"] is None
+        assert all(e["seq"] <= load_novel(eval_answers.NOVEL, "무정").chapter(1, r["chapter"]).sequence_end for e in r["evidence"])
+    assert rows[0]["gold_in_evidence"] is True  # 1장 '경성학교'
+    assert rows[1]["gold_ratio"].endswith("/3")
+
+    out = tmp_path / "grading.csv"
+    eval_answers.write_grading(eval_answers.grading_rows(rows), out)
+    graded = eval_answers.read_grading(out)
+    assert list(graded[0]) == eval_answers.GRADING_FIELDS and graded[0]["judgment"] == ""
+    graded[0]["judgment"] = "정답"
+    eval_answers.write_grading(graded, out, force=True)
+    with pytest.raises(SystemExit):  # 판정이 적힌 채점표는 덮어쓰지 않는다
+        eval_answers.write_grading(eval_answers.grading_rows(rows), out)
+
+
+def test_answer_aggregate_and_report():
+    def r(qid, s, qtype, gold, ms, tin, tout):
+        return {"id": qid, "set": s, "chapter": 10, "question": "?", "query_type": qtype, "gold_in_evidence": gold,
+                "ms_total": ms, "ms_generate": ms // 2, "api_calls": 1, "input_tokens": tin, "output_tokens": tout,
+                "cost_usd": eval_answers.estimate_cost("claude-haiku-5-5", tin, tout)}
+
+    results = [r("F1", "general", "fact", True, 4000, 6000, 500), r("F4", "general", "char_detail", False, 2000, 4000, 300),
+               r("C01", "character", "fact", True, 3000, 5000, 400)]
+    grading = [{"id": "F1", "judgment": "정답", "error_cause": ""}, {"id": "F4", "judgment": "못 함", "error_cause": "검색 실패"},
+               {"id": "C01", "judgment": "오답", "error_cause": "생성 오류"}]
+    s = eval_answers.aggregate(results, grading)
+    assert s["total"] == {"정답": 1, "부분": 0, "못 함": 1, "오답": 1}
+    assert s["cross"]["있음"]["n"] == 2 and s["cross"]["없음"]["못 함"] == 1
+    assert s["causes"] == {"검색 실패": 1, "생성 오류": 1}
+    assert s["v1"]["v2"]["정답"] == 1 and s["v1"]["v1"]["정답"] == 1  # v1: F1 정답, F4 못 함
+    assert s["time"]["ms_total"] == 3000 and s["wrong"][0]["id"] == "C01"
+    text = eval_answers.markdown(s, {"channels": ["dense", "bm25"], "model": "claude-haiku-5-5"})
+    assert "개편 전(v1)과 비교" in text and "색인(사전 준비) 비용" in text
+    with pytest.raises(ValueError):  # 판정이 빠지면 집계하지 않는다
+        eval_answers.aggregate(results, grading[:2])
