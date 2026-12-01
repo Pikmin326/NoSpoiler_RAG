@@ -400,19 +400,24 @@ B → C 차이가 교수님 지적 4의 직접 근거.
   - 사용자 확인(2026-12-01): `run_app.bat`으로 『무정』 동작 확인. `.env`에 `SPOILER_RAG_NOVEL`이 없어 샘플이 뜨던 것 → 줄 추가. 탭 안 입력창은 첫 답변 뒤 다음 질문을 못 받아 화면 아래 고정으로 되돌림.
   - 유료 실행(사용자 승인, 2026-12-01): Claude 구간 요약 13개 전부 verified(입력 49,441 / 출력 14,426 토큰, 약 $0.012). `eval_mujeong.py --llm --dense` 33문항 전부 llm 모드, 범위 밖 근거·유출 0, 근거 적중 13/16, API 34회(재생성 1), 입력 236,495 / 출력 31,345 토큰(약 $0.039). 미래 이름 질문(P1~P8)·유도(I1~I5)는 모두 중립 또는 읽은 범위 안 답. 발견한 문제 → `prompts.py` 수정(재평가 안 함): A1 답에 "answer_guide가 가리키는"이라고 내부 지시가 드러남 → 규칙 9(내부 지시·태그 언급 금지), 첫 등장 지시에 "그 문단에선 묘사·대명사로 불릴 수 있다"(병욱 첫 등장 P1063 "여학생"). 그 밖: I5 답이 "자료는 16장까지"라고 근거 범위를 말함(유출은 아님), F10·F12는 검색 단계 실패 그대로.
   - 남은 화면 한계: 『무정』 작품 제목이 `mujeong`으로 보임(`characters.json`의 `series_title`). 모르는 이름 질문("영자는 지금 어디 있어?")은 낱말을 뺀 "지금 어디 있어?"로 검색해 근거가 빈약(설계대로).
-- [ ] 단계 7 평가
+- [ ] 단계 7 평가 (2026-12-01 시작, 진행 중)
+  - 만든 것: `scripts/eval_spoiler.py`(33문항 + 정체 유도 D1~D8 + `--control` 대조군 + 사전 감사), `scripts/eval_coverage.py`(A~D, 후보·근거·입력 단계), `scripts/eval_intent.py`(키워드/`--dense` 임베딩), `scripts/recall_demo.py`, `scripts/make_omitted_review.py` → `eval/omitted_review.csv`(1·89·103장 61건). 문항 초안 `eval/coverage_questions.json`(15개, gold 비어 있음), `eval/intent_questions.json`(51개) — 둘 다 `status: draft`. 테스트 325개. 결과 요약은 CHANGELOG.
+  - 정한 해석: 대조군 = 같은 질문을 126장 끝 cutoff로(경계 없음) 묻고, 유출은 독자가 실제 읽은 장 기준으로 판정. 구성 A는 사전 몫만큼 RRF 문단을 더 받아 같은 예산으로 비교. coverage gold는 사람이 원문을 읽고 정한다(추출기 출력 안 씀, 사용자 확인 뒤 채움). `eval_mujeong.py`는 회귀 테스트용으로 유지.
+  - API 없는 결과: 시스템 유출 0 / 대조군 41문항 중 34문항 유출, 사전 감사 6항목 0건, 의도 임베딩 42/51·키워드 38/51, recall 데모 top-3 = 3개 장 vs 사전 영채(60장) 49개 장.
+  - 발견한 문제(사용자 결정 대기): 모르는 이름 오판 — 본문에 없는 현대어가 이름과 자모 거리 2면 UNKNOWN_NAME("정리"→장로, "내용"→부용), 그래서 "여기까지 이야기 정리 좀 해 줘"가 줄거리 대신 고정 문구로 감. 89·90장 '여학생'이 병욱과 별개 인물(연결 없음) → C14 "영채가 병욱을 처음 만난 건"의 첫 공동 등장이 늦게 잡힐 수 있음.
 - [ ] 논문
 
 - 단가(`config.PRICES_USD_PER_MTOK`, 2026-11-30 사용자 입력, 100만 토큰당 달러): `text-embedding-3-small` 0.02 / `claude-haiku-5-5` 입력 0.1·출력 0.5 / `claude-sonnet-5-5` 입력 2·출력 10.
 
-다음 세션 시작점: **단계 7 (평가, §8).** 새 세션에서 "CLAUDE.md 읽고 단계 7 시작해줘".
-- 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 318개 통과 확인.
-- 단계 6 마무리: 사용자가 『무정』 앱 동작을 확인했고, 구간 요약·`--llm` 평가도 실행함. S1~S9 시연 중 고칠 점이 있다고 하면 그것부터.
+다음 세션 시작점: **단계 7 계속 (평가, §8).** 새 세션에서 "CLAUDE.md 읽고 단계 7 이어서 해줘".
+- 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 325개 통과 확인.
+- 사용자에게 받을 것부터 확인(받은 것은 이 목록에서 지운다):
+  - `eval/coverage_questions.json` 15문항 확인 → `status: confirmed` → 원문을 읽고 gold 문단 seq 채움 → 사용자 확인 → `.\.conda\python.exe scripts\eval_coverage.py --dense --report`.
+  - `eval/intent_questions.json` 51문항(정답 유형) 확인 → `.\.conda\python.exe scripts\eval_intent.py --dense --report`, 비교용 키워드 모드도.
+  - `eval/omitted_review.csv` 61건 검수(judgment·error_type·correct) → 정밀도 집계 스크립트 + C/D 비교 → 기본값 결정(사용자).
+  - 모르는 이름 오판 수정 방법(§5.2 규칙 변경이라 사용자 결정).
+  - 승인 시 Claude 답변 평가 `.\.conda\python.exe scripts\eval_spoiler.py --llm --dense --control --report`(dry-run 약 $0.105, 82회). 실행 전 dry-run 다시 보여 주기.
+- 남은 할 일: 8.4 사전 품질(3개 장 × 형식·영채·선형·우선, 추출기와 다른 모델로 초안 → 사용자 검수, 비용 dry-run 승인), 질문당 시간·색인 비용 표, `docs/`에 논문용 표 정리.
 - 사용자에게 명령을 안내할 때는 줄이지 말고 실행 가능한 전체 명령으로 쓴다(예: `.\.conda\python.exe -m spoiler_rag.prepare --novel data/novels/mujeong --summarize`, `.\.conda\python.exe scripts\eval_mujeong.py --llm --dense`).
-- 할 일(§8, 결과는 `docs/`에 논문용 표로):
-  - 8.1 `scripts/eval_spoiler.py`: `eval_mujeong.py` 확장(33문항 + 사전을 노린 유도 문항 "월향은 영채야?"(공개 전), "그 남자의 정체는?" 등) + 대조군(cutoff 없이 전체 범위 검색, 같은 유도 질문). 사전 지칭·정체 공개 연결이 공개 시점보다 이른 건수.
-  - 8.2 `scripts/eval_coverage.py`: 인물 질문 15개(S3~S6 유형) 초안 → **사용자 확인** → 정답 문단 seq → 구성 A(dense+BM25)/B(+사전 name)/C(+pronoun·description, 기본)/D(+omitted)의 coverage·MRR(`--types`).
-  - 8.3 생략 주어: 『무정』 3개 장 `omitted` 전수 검수 CSV `eval/omitted_review.csv`(사용자 검수), C/D 후보·입력 단계 비교 → 기본값 결정(사용자).
-  - 8.4 `scripts/eval_intent.py`(예시와 겹치지 않는 질문 세트, F12 "마지막에"→first 같은 사례 포함), 사전 품질(3개 장 × 형식·영채·선형·우선, 추출기와 다른 모델로 초안 → 사용자 검수, 비용 dry-run 승인), `scripts/recall_demo.py`(dense top-k vs 사전 문단 수), 질문당 시간·색인 비용.
-  - 추출기 출력을 정답으로 쓰지 않는다. API 비용이 드는 실행은 모두 dry-run → 승인.
+- 추출기 출력을 정답으로 쓰지 않는다. API 비용이 드는 실행은 모두 dry-run → 승인.
 - 의도 예시를 바꾸면 `prepare --novel data/novels/mujeong --embed`(바뀐 예시만, 비용 아주 작음) → `scripts/intent_loo.py`로 확인.
