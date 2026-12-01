@@ -97,3 +97,22 @@ def test_omitted_review_carries_judgments_by_seq_and_person():
     stats = make_omitted_review.carry_judgments(rows, old_rows, mapping)
     assert stats == {"carried": 1, "new": 1, "dropped": 1}
     assert rows[0]["judgment"] == "맞음" and rows[0]["memo"] == "병욱" and rows[1]["judgment"] == ""
+
+
+def test_omitted_precision_counts_explicit_subject_as_linked():
+    from spoiler_rag.characters import Character, CharacterDict, Mention
+
+    omitted_precision = load("omitted_precision")
+    chars = CharacterDict(
+        [Character("C001", "named", "형식")],
+        [Mention(1, "C001", None, "omitted"), Mention(2, "C001", None, "omitted"), Mention(2, "C001", "형식", "name"),
+         Mention(3, "C001", None, "omitted")],
+    )
+    rows = [
+        {"chapter": "1", "seq": "1", "char": "C001", "judgment": "맞음", "error_type": "", "correct": "", "memo": "", "label": "형식"},
+        {"chapter": "1", "seq": "2", "char": "C001", "judgment": "틀림", "error_type": "기타: 명시 주어 중복", "correct": "", "memo": "", "label": "형식"},
+        {"chapter": "1", "seq": "3", "char": "C001", "judgment": "틀림", "error_type": "대화 교대", "correct": "", "memo": "", "label": "형식"},
+    ]
+    s = omitted_precision.aggregate(rows, chars)
+    assert s["strict"] == "1/3 = 0.333" and s["linked"] == "2/3 = 0.667"
+    assert s["alone"] == "2/3" and s["dict_omitted_alone"] == 2

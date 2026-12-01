@@ -47,6 +47,11 @@ README 최상단에는 구조적 요점만 적고, 상세한 변경 내용은 �
 - 후속: 검수표 `--carry`(68건, 판정 옮김 55·새 줄 13), 구간 요약 재생성 13개(약 $0.013), 회귀 유출 0·대조군 34/41·사전 감사 0, 의도 임베딩 유형 54/60.
 - `eval_spoiler.py`: 월향·영채 인물 ID를 사전에서 찾음(재추출로 번호가 바뀜), 사전 감사의 근거 문장 비교는 따옴표·공백 무시, 표시 이름 검사에 description 허용.
 
+### 생략 주어 2차 검수 집계 (사용자 검수 완료, 2026-12-02)
+- `scripts/omitted_precision.py [--report]` → `docs/평가_omitted.md`: 엄격 정밀도, 문단 연결 정밀도('명시 주어 중복'은 인물·문단이 맞으므로 맞음), 단독 기록(D만 찾는 문단) 수, 사전 전체 단독 비율.
+- 결과(dict-v2, 68건): 엄격 63/68 = 0.926, 문단 연결 67/68 = 0.985. 틀림 = 명시 주어 중복 4(22, 24, 27, 1267) + 대화 교대 1(30). 66/68이 단독 기록, 22·24·27은 이름 기록이 빠져 omitted만 있음(C는 놓침). 사전 전체 omitted 602 중 단독 584.
+- 테스트: `test_omitted_precision_counts_explicit_subject_as_linked`. 전체 359개.
+
 ### 사전 보정 파일과 분리 의심 보고서
 - `data/derived/<작품>/character_fixes.json`(`characters.apply_fixes`): `splits`(표기·문단으로 mention을 다른/새 인물로 옮김), `unlinks`, `links`(kind=fix). 항목마다 seq·근거 문장 필수, `bind` 때 근거 문장이 그 문단에 있는지 확인. `CharacterDict.load`가 같은 폴더의 파일을 자동 적용하고 `fixes`(FixReport)에 적용 건수·건너뜀·불일치를 남긴다. `answer.load_sources`가 실행 기록(stderr)에 남긴다(화면에는 내지 않음).
 - `scripts/split_report.py`(API 없음): A 이름 없는 인물의 마지막 등장 뒤 N장 안에 처음 나온 인물 중 같은 묘사 낱말 또는 (주인공급을 뺀) 함께 나온 인물이 겹치는 경우, B 같은 호칭으로 끝나는 이름 없는 인물(같은 문단에 나온 적 없고 시기가 가까움), C 서로의 변형이 아닌 이름 표기 무리. `--report`면 `docs/사전_분리의심_<작품>.md`. dict-v1 『무정』에서 A 53·B 19·C 14건, 오류 ①②③④가 모두 목록에 있다.
