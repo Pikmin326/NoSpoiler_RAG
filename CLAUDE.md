@@ -440,18 +440,24 @@ B → C 차이가 교수님 지적 4의 직접 근거.
     - 구간 요약 재생성 13개 verified(입력 48,637 / 출력 16,968, 약 $0.013). 회귀(BM25, API 없음): 시스템 유출 0 · 대조군 34/41 · 근거 적중 13/16 · 사전 감사 0건. 의도(임베딩, 60문항): 유형 54/60 · 의도 51/60 · 짝 1/1 · 인물 2/2(오류: 인물 1명 속성 질문 → activity 5, F12 → first).
     - 『무정』 사전에 맞춰 고친 것: `eval_spoiler.REVEAL`의 인물 ID를 사전에서 찾음(`resolve_reveal_ids`), 사전 감사의 근거 문장 비교를 따옴표·공백 무시로, 표시 이름 검사에 `description` 허용.
   - 평가 문항 수정(사용자 지정): coverage C05·C06·C08 교체, scene 수정, C12 gold 기준(_comment). 의도 60문항(IG05 80장, `allowed_intents`, 9문항 추가, 유형 정확도 주 지표, 짝 일치·인물 인식). 키워드 모드 유형 45/60, 짝 1/1, 인물 2/2.
+  - 교수님 진행 점검 보고서 작성(2026-12-02, Claude Docs, 링크는 아래 다음 세션 시작점): 피드백 반영·구조·평가 결과·문제와 해결·남은 일·여쭐 것 6가지. **서비스 성능(답변 정답률)이 아직 없어** 다음 세션에서 평가해 넣는다.
 - [ ] 논문
 
 - 단가(`config.PRICES_USD_PER_MTOK`, 2026-11-30 사용자 입력, 100만 토큰당 달러): `text-embedding-3-small` 0.02 / `claude-haiku-5-5` 입력 0.1·출력 0.5 / `claude-sonnet-5-5` 입력 2·출력 10.
 
-다음 세션 시작점: **단계 7 계속 (평가, §8).** 새 세션에서 "CLAUDE.md 읽고 단계 7 이어서 해줘".
+다음 세션 시작점: **교수님 진행 점검(2026-12-03) 준비 — 서비스 성능(답변 정답률) 평가와 분석.** 새 세션에서 "CLAUDE.md 읽고 교수님 보고용 답변 평가 이어서 해줘".
 - 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 359개 통과 확인.
-- (완료, 기록용) 『무정』 dict-v2 재추출 절차: ① 옛 사전 백업 `copy data\derived\mujeong\characters.json data\derived\mujeong\characters_dict-v1.json` ② `.\.conda\python.exe -m spoiler_rag.extraction --novel data/novels/mujeong --rebuild` (한 프로세스만!) ③ 확인·보고: 병욱이 87장부터 한 인물이거나 근거 있는 링크로 이어지는지, 계향 58장부터, "노파"가 이름 표기가 아니고 영채의 노파·형식의 하숙 노파가 구별되는지, 월화가 월향·영채와 별개인지, 월향=영채 링크 seq ≥ 390, `.\.conda\python.exe scripts\split_report.py --report` 목록 ④ `.\.conda\python.exe scripts\make_omitted_review.py --carry --old-characters data/derived/mujeong/characters_dict-v1.json` ⑤ 사전이 바뀌면 구간 요약 캐시가 무효 → `.\.conda\python.exe -m spoiler_rag.prepare --novel data/novels/mujeong --summarize` dry-run → 승인 ⑥ 회귀: `.\.conda\python.exe scripts\eval_spoiler.py`, `.\.conda\python.exe scripts\eval_intent.py --dense --report`.
-- 사용자에게 받을 것부터 확인(받은 것은 이 목록에서 지운다):
-  - `eval/intent_questions.json` 60문항(정답 유형) 확인 → `.\.conda\python.exe scripts\eval_intent.py --dense --report`, 비교용 키워드 모드도.
-- 남은 할 일: 8.4 사전 품질(3개 장 × 형식·영채·선형·우선, 추출기와 다른 모델로 초안 → 사용자 검수, 비용 dry-run 승인), 질문당 시간·색인 비용 표, `docs/`에 논문용 표 정리.
+- 보고서(교수님 점검용, Claude Docs): https://claude.ai/artifact/47GPCsmPxzQBfFPgL4Fuva — 제목 "Spoiler-safe RAG 진행 점검 보고". Claude Docs 연결 도구로 편집(Artifact 발행 아님). doc(project) id `192b5bce-02bc-45a4-8871-9800ef853c73`, 본문 node `0ce23164-4589`. 섹션: 중간보고 피드백 반영 / 시스템 구조 / 평가 결과 / 개발 중 발견한 문제와 해결 / 12/7까지 남은 일 / 교수님께 여쭐 것. 사용자가 고쳤을 수 있으니 편집 전에 읽는다. 링크는 비공개(공유는 사용자가 Share 메뉴로).
+- **지금 할 일 (순서대로, 보고서에 "서비스 성능" 섹션으로 넣을 것):**
+  1. 답변 생성 스크립트 `scripts/eval_answers.py`(신규): 문항 = `scripts/eval_mujeong.py`의 일반 질문 16개(사실·인물·관계·첫 등장, `QUESTIONS`에서 유도·대화 격리 제외) + `eval/coverage_questions.json` 인물 질문 15개 = 31개. 현재 사전(dict-v2 + `character_fixes.json`)·dense+BM25로 `SpoilerSafeRAG.ask`(Claude 답변). 문항마다 답변, 유형·의도, 근거 ID·seq·채널, gold 문단이 근거에 들었는지, 응답 시간(ms), 입력·출력 토큰을 `data/logs/eval_answers_llm_dense.json`에 저장. `--dry-run`(예상 토큰·비용, 약 $0.05 안팎 예상) → **사용자 승인** → 실행. 채점표 `eval/answer_grading.csv`(UTF-8 BOM: id, set, chapter, question, type, answer, evidence, gold_in_evidence, judgment, error_cause, memo)도 쓴다. 테스트는 Fake 생성기로(실제 API 금지).
+  2. 채점 초안(Claude가 원문 대조, 추출기 출력은 정답으로 쓰지 않음): judgment = **정답**(질문의 핵심을 맞게, 인용 근거가 맞음) / **부분**(핵심 일부만, 또는 하나 빠짐) / **못 함**(중립 응답·근거 부족으로 답 못 함) / **오답**(틀린 내용·지어낸 내용 — 따로 집계). 인물 질문 15개는 gold 문단(`coverage_questions.json`)을 답안 기준으로, 일반 질문 16개는 `eval_mujeong.py`의 expect 용어 + 원문(`data/derived/mujeong/source_preview.txt`)으로. error_cause = 검색 실패(근거에 답 없음) / 유형 오분류 / 생성 오류(근거에 답 있는데 틀림·누락) / 기타. → **사용자 확인**.
+  3. 분석 스크립트(또는 eval_answers의 `--report`) → `docs/평가_답변.md`: 전체·세트별·유형별 정답/부분/못 함/오답 수, 오답(지어낸 답) 건수, "gold가 근거에 있었는가 × 정답 여부" 교차표(검색 병목의 영향: 후보 recall 0.85 vs 근거 coverage 0.26), 실패 원인 분포, 개편 전(v1, 일반 16개: 정답 8 · 부분 3 · 못 함 5, `docs/무정_테스트_보고서.md`)과 비교, 질문당 평균 응답 시간·토큰·비용.
+  4. 시간·비용 표(API 없음): 색인 비용(임베딩 약 $0.0066/회, 사전 추출 dict-v2 약 $0.524, 구간 요약 약 $0.013), 질문당 응답 시간·비용(위 결과), 의도 분류 질문당 약 180ms. `data/logs/usage.jsonl` 기준.
+  5. 보고서 갱신: "서비스 성능" 섹션 추가(평가 결과 뒤), 앞머리 요약 문장에 정답률 한 줄, "남은 일" 표에서 완료 표시. 이어서 `notes/논문_문제와_해결.md` §3·§6, CHANGELOG, 이 문서 현재 상태 갱신 → 커밋.
+- 미팅 뒤로 미룬 것(교수님 피드백에 따라 범위 조정): 8.4 사전 품질(3개 장 × 형식·영채·선형·우선, 추출기와 다른 모델로 초안 → 사용자 검수, dry-run 승인), `docs/`에 논문용 표 정리, 논문 집필(제출 2026-12-07, 원고 `docs/latex`). 검색 순위 병목 개선 여부는 교수님 의견을 듣고 정한다(설계 변경이 필요해 일정 위험).
+- 사용자에게 받을 것(받은 것은 이 목록에서 지운다): `eval/intent_questions.json` 60문항(정답 유형) 확인 → `.\.conda\python.exe scripts\eval_intent.py --dense --report`, 비교용 키워드 모드도.
 - 논문용 기록 `notes/논문_문제와_해결.md`(커밋됨): 유의미한 문제·고민·해결·수치를 주제별로 모은 문서. 새 문제·결정·평가 결과가 생기면 CHANGELOG와 함께 이 문서에도 이어서 적는다(2026-12-02 사용자 요청).
-- 남은 평가 중 빠뜨리기 쉬운 것: §8.4 **질문 정답률**(v2 Claude 답변의 정답·부분·못 함 채점)은 아직 안 함.
 - 사용자에게 명령을 안내할 때는 줄이지 말고 실행 가능한 전체 명령으로 쓴다(예: `.\.conda\python.exe -m spoiler_rag.prepare --novel data/novels/mujeong --summarize`, `.\.conda\python.exe scripts\eval_mujeong.py --llm --dense`).
 - 추출기 출력을 정답으로 쓰지 않는다. API 비용이 드는 실행은 모두 dry-run → 승인.
 - 의도 예시를 바꾸면 `prepare --novel data/novels/mujeong --embed`(바뀐 예시만, 비용 아주 작음) → `scripts/intent_loo.py`로 확인.
+- (완료, 기록용) 『무정』 dict-v2 재추출 절차: ① 옛 사전 백업 `copy data\derived\mujeong\characters.json data\derived\mujeong\characters_dict-v1.json` ② `.\.conda\python.exe -m spoiler_rag.extraction --novel data/novels/mujeong --rebuild` (한 프로세스만!) ③ 확인: `scripts\split_report.py --report` ④ `scripts\make_omitted_review.py --carry --old-characters data/derived/mujeong/characters_dict-v1.json` ⑤ 구간 요약 `prepare --summarize` dry-run → 승인 ⑥ 회귀 `scripts\eval_spoiler.py`, `scripts\eval_intent.py --dense --report`.
