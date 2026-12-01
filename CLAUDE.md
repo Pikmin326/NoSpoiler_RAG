@@ -450,6 +450,8 @@ B → C 차이가 교수님 지적 4의 직접 근거.
 - 사용자에게 받을 것부터 확인(받은 것은 이 목록에서 지운다):
   - `eval/intent_questions.json` 60문항(정답 유형) 확인 → `.\.conda\python.exe scripts\eval_intent.py --dense --report`, 비교용 키워드 모드도.
 - 남은 할 일: 8.4 사전 품질(3개 장 × 형식·영채·선형·우선, 추출기와 다른 모델로 초안 → 사용자 검수, 비용 dry-run 승인), 질문당 시간·색인 비용 표, `docs/`에 논문용 표 정리.
+- 논문용 기록 `notes/논문_문제와_해결.md`(커밋됨): 유의미한 문제·고민·해결·수치를 주제별로 모은 문서. 새 문제·결정·평가 결과가 생기면 CHANGELOG와 함께 이 문서에도 이어서 적는다(2026-12-02 사용자 요청).
+- 남은 평가 중 빠뜨리기 쉬운 것: §8.4 **질문 정답률**(v2 Claude 답변의 정답·부분·못 함 채점)은 아직 안 함.
 - 사용자에게 명령을 안내할 때는 줄이지 말고 실행 가능한 전체 명령으로 쓴다(예: `.\.conda\python.exe -m spoiler_rag.prepare --novel data/novels/mujeong --summarize`, `.\.conda\python.exe scripts\eval_mujeong.py --llm --dense`).
 - 추출기 출력을 정답으로 쓰지 않는다. API 비용이 드는 실행은 모두 dry-run → 승인.
 - 의도 예시를 바꾸면 `prepare --novel data/novels/mujeong --embed`(바뀐 예시만, 비용 아주 작음) → `scripts/intent_loo.py`로 확인.
