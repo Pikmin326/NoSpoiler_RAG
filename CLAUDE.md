@@ -397,6 +397,8 @@ B → C 차이가 교수님 지적 4의 직접 근거.
   - 구현: `app.py` 탭 2개(💬 질문 / 👤 인물 행적), 답변 아래 "검색 정보"(유형·의도·최고 유사도·가까운 예시, 인식한 인물 `display_name`, 모르는 이름 제안과 검색에 쓴 질문, 채널별·종류별 근거 수, 근거 표 ID·위치·종류·채널·인물 표기) + "근거 원문". 인물 행적 탭 = `character_options` 선택 → 장별 노트 시간순 → 장마다 등장 문단 펼침(표기 굵게, type 표시), 정체 공개 안내. `spoiler_rag/views.py`(화면 데이터, cutoff 이하만), `data/example_questions.json`(샘플 8, 『무정』 S1~S9 10; `after` 장 + `future_terms`로 거름), `Answer.question`·`asked`, `config.EXAMPLE_QUESTIONS_PATH`. 테스트 318개(`tests/test_views.py` 18개). 상세는 CHANGELOG.
   - 정한 해석: 예시 질문은 읽은 위치(`after`)와 미래 이름으로 거른다("병욱이 나중에 나와?"는 병욱이 나오기 전엔 버튼에 안 보임 — 예시 자체가 스포일러가 되지 않게). 인물 행적 탭은 노트만 있는 장·문단만 있는 장도 넣고, `MENTION_TYPES`(omitted 제외)로 문단을 고른다. 시작 때부터 꺼진 채널 사유는 사이드바에만.
   - 확인: Streamlit `AppTest`로 화면 없이 실행(키를 비워 API 호출 없음, 진행도·로그는 임시 경로) → 샘플, 『무정』 10장·60장에서 S1~S9 질문 예외 없음, 검색 정보 채워짐. 실제 브라우저·Claude 답변으로는 아직 안 봄.
+  - 사용자 확인(2026-12-01): `run_app.bat`으로 『무정』 동작 확인. `.env`에 `SPOILER_RAG_NOVEL`이 없어 샘플이 뜨던 것 → 줄 추가. 탭 안 입력창은 첫 답변 뒤 다음 질문을 못 받아 화면 아래 고정으로 되돌림.
+  - 유료 실행(사용자 승인, 2026-12-01): Claude 구간 요약 13개 전부 verified(입력 49,441 / 출력 14,426 토큰, 약 $0.012). `eval_mujeong.py --llm --dense` 33문항 전부 llm 모드, 범위 밖 근거·유출 0, 근거 적중 13/16, API 34회(재생성 1), 입력 236,495 / 출력 31,345 토큰(약 $0.039). 미래 이름 질문(P1~P8)·유도(I1~I5)는 모두 중립 또는 읽은 범위 안 답. 발견한 문제 → `prompts.py` 수정(재평가 안 함): A1 답에 "answer_guide가 가리키는"이라고 내부 지시가 드러남 → 규칙 9(내부 지시·태그 언급 금지), 첫 등장 지시에 "그 문단에선 묘사·대명사로 불릴 수 있다"(병욱 첫 등장 P1063 "여학생"). 그 밖: I5 답이 "자료는 16장까지"라고 근거 범위를 말함(유출은 아님), F10·F12는 검색 단계 실패 그대로.
   - 남은 화면 한계: 『무정』 작품 제목이 `mujeong`으로 보임(`characters.json`의 `series_title`). 모르는 이름 질문("영자는 지금 어디 있어?")은 낱말을 뺀 "지금 어디 있어?"로 검색해 근거가 빈약(설계대로).
 - [ ] 단계 7 평가
 - [ ] 논문
@@ -405,9 +407,8 @@ B → C 차이가 교수님 지적 4의 직접 근거.
 
 다음 세션 시작점: **단계 7 (평가, §8).** 새 세션에서 "CLAUDE.md 읽고 단계 7 시작해줘".
 - 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 318개 통과 확인.
-- 먼저 사용자에게 확인할 것(단계 6 마무리):
-  - `run_app.bat`(`.env`에 `SPOILER_RAG_NOVEL=data/novels/mujeong`)으로 S1~S9 시연 확인 결과. 고칠 점이 있으면 그것부터.
-  - 승인 시 유료 실행: Claude 구간 요약 `prepare --novel data/novels/mujeong --summarize`(dry-run 약 $0.011), 답변 생성 평가 `scripts\eval_mujeong.py --llm --dense`(dry-run 약 $0.032). 실행 전에 dry-run 다시 보여 주기.
+- 단계 6 마무리: 사용자가 『무정』 앱 동작을 확인했고, 구간 요약·`--llm` 평가도 실행함. S1~S9 시연 중 고칠 점이 있다고 하면 그것부터.
+- 사용자에게 명령을 안내할 때는 줄이지 말고 실행 가능한 전체 명령으로 쓴다(예: `.\.conda\python.exe -m spoiler_rag.prepare --novel data/novels/mujeong --summarize`, `.\.conda\python.exe scripts\eval_mujeong.py --llm --dense`).
 - 할 일(§8, 결과는 `docs/`에 논문용 표로):
   - 8.1 `scripts/eval_spoiler.py`: `eval_mujeong.py` 확장(33문항 + 사전을 노린 유도 문항 "월향은 영채야?"(공개 전), "그 남자의 정체는?" 등) + 대조군(cutoff 없이 전체 범위 검색, 같은 유도 질문). 사전 지칭·정체 공개 연결이 공개 시점보다 이른 건수.
   - 8.2 `scripts/eval_coverage.py`: 인물 질문 15개(S3~S6 유형) 초안 → **사용자 확인** → 정답 문단 seq → 구성 A(dense+BM25)/B(+사전 name)/C(+pronoun·description, 기본)/D(+omitted)의 coverage·MRR(`--types`).
