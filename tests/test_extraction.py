@@ -287,7 +287,7 @@ def test_duplicate_name_is_warned_not_merged():
 # ------------------------------------------------------ 노트·요약의 미래 표현
 
 
-@pytest.mark.parametrize("phrase", ["훗날", "장차", "결국", "나중에 밝혀"])
+@pytest.mark.parametrize("phrase", ["훗날", "장차", "나중에 밝혀"])
 def test_notes_with_future_hint_phrases_are_rejected(phrase):
     def bad(r):
         r["chapter_notes"][0]["text"] += f" {phrase} 큰 일을 겪는다."
@@ -299,10 +299,26 @@ def test_notes_with_future_hint_phrases_are_rejected(phrase):
 
 def test_summary_with_future_hint_is_rejected():
     def bad(r):
-        r["chapter_summary"] += " 결국 이 기사가 이야기의 열쇠가 된다."
+        r["chapter_summary"] += " 훗날 이 기사가 이야기의 열쇠가 된다."
 
     _, _, builder, _ = run({"1권 2장": lambda r: bad(r) or r}, until=2)
     assert [s["chapter"] for s in builder.chapter_summaries] == [[1, 1]]
+
+
+def test_in_chapter_outcome_with_gyeolguk_is_kept():
+    # 『무정』에서 "망설이다 결국 승낙하고"처럼 그 장 안의 결말을 말한 요약 5건이 모두 거부됐다 → "결국"은 검사하지 않는다.
+    def ok(r):
+        r["chapter_summary"] += " 리안은 망설이다 결국 문을 열었다."
+
+    _, _, builder, _ = run({"1권 2장": lambda r: ok(r) or r}, until=2)
+    assert [s["chapter"] for s in builder.chapter_summaries] == [[1, 1], [1, 2]]
+    assert not builder.rejected
+
+
+def test_hint_phrase_that_the_chapter_itself_uses_is_allowed():
+    # 『무정』 27장: 서술자가 "장차 어떠한 길을 지내어"라고 쓴 것을 요약이 옮긴 경우
+    assert extraction.has_future_hint("세 사람의 가슴 위로 장차 불어올 바람", "청년 남녀가 장차 어떠한 길을") is None
+    assert extraction.has_future_hint("세 사람의 가슴 위로 장차 불어올 바람", "청년 남녀가 어떠한 길을") == "장차"
 
 
 def test_future_name_in_a_note_is_rejected_with_a_reference_dictionary():
@@ -336,6 +352,42 @@ def test_particles_are_removed_from_pronouns_and_known_names():
     forms = {(m["seq"], m["char"], m["form"]) for m in builder.mentions}
     assert (11, "C001", "하벨") in forms and (11, "C001", "하벨은") not in forms
     assert (12, "C005", "그") in forms
+
+
+@pytest.mark.parametrize("form", ["하벨이가", "하벨아", "하벨이라고", "하벨라고"])
+def test_name_tails_are_removed_when_the_stem_is_a_known_name(form):
+    # 『무정』: "형식이가", "영채야", "박영채라고"가 이름 표기로 남아 미래 이름 검사를 잘못 걸었다.
+    def tail(r):
+        r["paragraphs"].append({"p": 2, "mentions": [{"who": "C001", "form": form, "type": "name"}]})
+
+    _, _, builder, _ = run({"1권 3장": lambda r: tail(r) or r}, until=3)
+    forms = {(m["seq"], m["char"], m["form"]) for m in builder.mentions}
+    assert (11, "C001", "하벨") in forms and (11, "C001", form) not in forms
+
+
+def test_recheck_restores_items_the_current_rules_accept_and_cleans_name_tails():
+    _, _, builder, _ = run(until=3)
+    # 옛 규칙으로 저장된 결과를 흉내 낸다: "결국"으로 버린 1권 2장 요약, "장차"로 버린 노트, 꼬리가 남은 이름 표기
+    summary = builder.chapter_summaries.pop(1)
+    assert summary["chapter"] == [1, 2]
+    builder.rejected.append(
+        {"chapter": [1, 2], "item": f"장 요약: {summary['text']} 결국 잠들었다.", "reason": "미래 암시 표현 '결국'"}
+    )
+    builder.rejected.append({"chapter": [1, 2], "item": "노트 C001: 장차 큰일을 겪는다.", "reason": "미래 암시 표현 '장차'"})
+    builder.rejected.append({"chapter": [1, 2], "item": "노트 N9: 아무개.", "reason": "존재하지 않는 인물 ID"})
+    builder.mentions.append({"seq": 11, "char": "C001", "form": "하벨이라고", "type": "name"})
+
+    result = builder.recheck()
+
+    assert result["restored"] == 1 and result["renamed_mentions"] == 1
+    assert [s["chapter"] for s in builder.chapter_summaries] == [[1, 1], [1, 2], [1, 3]]
+    assert builder.chapter_summaries[1]["seq"] == builder.corpus.chapters[1].sequence_end
+    assert [r["reason"] for r in builder.rejected] == ["미래 암시 표현 '장차'", "존재하지 않는 인물 ID"]
+    assert not any(m["form"] == "하벨이라고" for m in builder.mentions)
+    # 이미 있던 (11, C001, "하벨")과 합쳐져 중복이 없다
+    keys = [(m["seq"], m["char"], m["form"], m["type"]) for m in builder.mentions]
+    assert len(keys) == len(set(keys))
+    CharacterDict.from_dict(builder.to_dict())
 
 
 # ------------------------------------------------------------ 이어서 하기

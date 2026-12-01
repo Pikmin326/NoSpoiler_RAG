@@ -37,13 +37,21 @@ from .verifier import META_SPOILER_PHRASES
 
 PROMPT_VERSION = "dict-v1"  # 2026-12-01 『무정』 1~5장 시험 뒤 지시문 보강(한자 병기·생략 주어). 아직 확정 전이라 v1 유지
 # 노트·요약에 들어가면 버리는 미래 암시 표현 (verifier의 메타 표현 + 아래).
-FUTURE_HINT_PHRASES = tuple(META_SPOILER_PHRASES) + ("훗날", "장차", "결국")
+# "결국"은 뺐다: 『무정』 126장 추출에서 걸린 5건이 모두 그 장 안의 결말("망설이다 결국 승낙하고")이었다.
+# 그 장 본문에 같은 표현이 있으면 원문을 옮긴 것으로 보고 허용한다(_future_hint).
+FUTURE_HINT_PHRASES = tuple(META_SPOILER_PHRASES) + ("훗날", "장차")
 
 _QUOTES = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'", "「": '"', "」": '"', "『": '"', "』": '"'})
 _ID = re.compile(r"^C\d{3,}$")
 # 대명사 표기 뒤에 붙은 조사는 뗀다("그는" → "그"). 이름·묘사 표기는 아래 규칙을 따른다.
 _PRONOUNS = ("그녀", "그이", "저이", "이이", "당신", "자기", "그", "저", "나", "너")
 _PARTICLES = ("에게서", "에게", "한테", "께서", "에서", "으로", "와", "과", "은", "는", "이", "가", "을", "를", "의", "도", "만", "로")
+# 이름 표기에서만 더 떼는 꼬리: 인용("박영채라고"), 친근한 "-이"+조사("형식이가"), 부름("영채야", "월향아").
+# 뗀 결과가 아는 이름일 때만 뗀다.
+_NAME_TAILS = (
+    "이라고", "라고", "이라는", "라는", "이라", "이란", "이가", "이는", "이를", "이도", "이의", "이와", "이한테", "이에게",
+    "아", "야",
+) + _PARTICLES
 
 
 def _norm(s: str) -> str:
@@ -58,8 +66,9 @@ def _clean(s: str) -> str:
     return _HANJA_NOTE.sub("", _norm(s)).strip("\"'.,·[]()")
 
 
-def has_future_hint(text: str) -> str | None:
-    return next((p for p in FUTURE_HINT_PHRASES if p in text), None)
+def has_future_hint(text: str, source: str = "") -> str | None:
+    """`text`의 미래 암시 표현. `source`(그 장 본문)에도 있는 표현은 원문을 옮긴 것이라 보고 넘어간다."""
+    return next((p for p in FUTURE_HINT_PHRASES if p in text and p not in source), None)
 
 
 # ------------------------------------------------------------------ prompts
@@ -457,7 +466,7 @@ class CharacterExtractionBuilder:
         묘사 표기는 그대로 둔다("늙은이"를 "늙은"으로 자르지 않도록). 어느 쪽이든 본문 포함 검사는 따로 한다."""
         form = _clean(form)
         if kind == "name" and form not in names:
-            for particle in _PARTICLES:
+            for particle in _NAME_TAILS:
                 if form.endswith(particle) and form[: -len(particle)] in names:
                     return form[: -len(particle)]
         if kind == "pronoun" and form not in _PRONOUNS:
@@ -476,8 +485,8 @@ class CharacterExtractionBuilder:
         owners |= {k for k, v in pending.new.items() if v["label"] == ref}
         return next(iter(owners)) if len(owners) == 1 else None
 
-    def _future_hint(self, text: str, cutoff: int) -> str | None:
-        hint = has_future_hint(text)
+    def _future_hint(self, text: str, cutoff: int, source: str = "") -> str | None:
+        hint = has_future_hint(text, source)
         if hint:
             return f"미래 암시 표현 '{hint}'"
         if self.reference is not None:
@@ -519,13 +528,17 @@ class CharacterExtractionBuilder:
                 continue
             if kind == "named" and name in known_names:
                 self._warn(chapter, f"{key} {name}", "기존 인물과 이름이 같음 (자동 병합하지 않음)", report)
-            reason = self._future_hint(note, chapter.sequence_end)
+            reason = self._future_hint(note, chapter.sequence_end, chapter_text)
             if reason:
                 self._reject(chapter, f"{name} 설명: {note}", reason, report)
                 note = ""
             pending.new[key] = {"kind": kind, "label": name, "note": note}
 
         new_names = {v["label"] for v in pending.new.values() if v["kind"] == "named"}
+        # 조사를 뗄 때 기준으로 삼는 표기: 아는 이름 + 모든 인물 label(이름 없는 인물의 "노파"도 "노파는"에서 떼도록)
+        strip_names = (
+            known_names | new_names | {c["label"] for c in self.characters} | {v["label"] for v in pending.new.values()}
+        )
         name_owners: dict[str, set[str]] = {}
         for form, owners in cd.names_known(10**9).items():
             name_owners.setdefault(form, set()).update(owners)
@@ -554,7 +567,7 @@ class CharacterExtractionBuilder:
                     continue
                 form = None
                 if mtype != "omitted":
-                    form = self._clean_form(str(m.get("form") or ""), mtype, known_names | new_names)
+                    form = self._clean_form(str(m.get("form") or ""), mtype, strip_names)
                     if not form:
                         self._reject(chapter, label, "표기가 비어 있음", report)
                         continue
@@ -669,7 +682,7 @@ class CharacterExtractionBuilder:
                 self._reject(chapter, f"노트 {ref}: {text}", "이 장에 등장하지 않은 인물", report)
             elif not text:
                 continue
-            elif reason := self._future_hint(text, chapter.sequence_end):
+            elif reason := self._future_hint(text, chapter.sequence_end, chapter_text):
                 self._reject(chapter, f"노트 {ref}: {text}", reason, report)
             else:
                 notes.setdefault(char, []).append(text)
@@ -679,7 +692,7 @@ class CharacterExtractionBuilder:
             )
         summary = _norm(str(result.get("chapter_summary", "")))
         if summary:
-            reason = self._future_hint(summary, chapter.sequence_end)
+            reason = self._future_hint(summary, chapter.sequence_end, chapter_text)
             if reason:
                 self._reject(chapter, f"장 요약: {summary}", reason, report)
             else:
@@ -732,6 +745,76 @@ class CharacterExtractionBuilder:
         if removed:
             self._changed()
         return removed
+
+    def recheck(self) -> dict[str, int]:
+        """API를 부르지 않고 저장된 결과를 지금 규칙으로 다시 검사한다 (규칙을 고친 뒤 재추출 비용 없이 반영).
+
+        1) 이름 표기의 꼬리를 다시 뗀다("박영채라고" → "박영채", "형식이가" → "형식"). 뗀 표기도 그 문단에 있어야 한다.
+        2) 미래 표현으로 거부했던 장 요약·노트·인물 설명을 지금 규칙으로 다시 검사해 통과하면 되살린다.
+        3) 끝으로 `scrub_future_terms`로 그 시점의 미래 이름을 다시 거른다.
+        """
+        text_at = {p.sequence: _norm(p.text) for p in self.corpus.paragraphs}
+        chapters = {(c.book_number, c.chapter_number): c for c in self.corpus.chapters}
+        names = {m["form"] for m in self.mentions if m["type"] == "name" and m["form"]}
+        names |= {c["label"] for c in self.characters}
+
+        renamed = 0
+        merged: list[dict] = []
+        seen: set[tuple] = set()
+        for m in self.mentions:
+            if m["type"] == "name" and m["form"]:
+                stem = self._clean_form(m["form"], "name", names - {m["form"]})
+                if stem != m["form"] and _norm(stem) in text_at.get(m["seq"], ""):
+                    m = {**m, "form": stem}
+                    renamed += 1
+            key = (m["seq"], m["char"], m["form"], m["type"])
+            if key not in seen:
+                seen.add(key)
+                merged.append(m)
+        self.mentions = merged
+
+        ids = {c["id"]: c for c in self.characters}
+        by_label: dict[str, list[dict]] = {}
+        for c in self.characters:
+            by_label.setdefault(c["label"], []).append(c)
+        restored = 0
+        kept_rejected = []
+        for r in self.rejected:
+            chapter = chapters.get(tuple(r["chapter"]))
+            if chapter is None or not r["reason"].startswith(("미래 암시 표현", "그 장 시점의 미래 이름")):
+                kept_rejected.append(r)
+                continue
+            head, _, body = r["item"].partition(": ")
+            source = " ".join(_norm(t) for t in self._paragraphs[(chapter.book_number, chapter.chapter_number)])
+            if not body or has_future_hint(body, source):
+                kept_rejected.append(r)
+                continue
+            where = list(r["chapter"])
+            if head == "장 요약" and not any(s["chapter"] == where for s in self.chapter_summaries):
+                self.chapter_summaries.append({"chapter": where, "seq": chapter.sequence_end, "text": body})
+            elif head.startswith("노트 ") and head[3:] in ids:
+                char = head[3:]
+                note = next((n for n in self.chapter_notes if n["char"] == char and n["chapter"] == where), None)
+                if note is None:
+                    self.chapter_notes.append({"char": char, "chapter": where, "seq": chapter.sequence_end, "text": body})
+                elif body not in note["text"]:
+                    note["text"] = f"{note['text']} {body}"
+            elif head.endswith(" 설명") and len(by_label.get(head[: -len(" 설명")], [])) == 1:
+                c = by_label[head[: -len(" 설명")]][0]
+                if c.get("note"):
+                    kept_rejected.append(r)
+                    continue
+                c["note"] = body
+            else:
+                kept_rejected.append(r)
+                continue
+            restored += 1
+        self.rejected = kept_rejected
+        self.chapter_summaries.sort(key=lambda s: s["seq"])
+        self.chapter_notes.sort(key=lambda n: n["seq"])
+        self._changed()
+        removed = self.scrub_future_terms()
+        return {"renamed_mentions": renamed, "restored": restored, "rejected_again": removed}
 
     # ------------------------------------------------------------ 실행
 
@@ -896,9 +979,24 @@ def main() -> None:
     p.add_argument("--until", type=int, help="앞에서 N번째 장까지만 처리")
     p.add_argument("--dry-run", action="store_true", help="API를 부르지 않고 예상 토큰·비용만 출력")
     p.add_argument("--rebuild", action="store_true", help="기존 추출 결과를 버리고 처음부터")
+    p.add_argument("--recheck", action="store_true", help="API 없이 저장된 결과를 지금 규칙으로 다시 검사 (규칙을 고친 뒤)")
     args = p.parse_args()
 
     paths = paths_for(args.novel) if args.novel else PATHS
+    if args.recheck:
+        corpus = load_novel(paths.novel, paths.novel.stem)
+        placeholder = SimpleNamespace(model=args.model, input_tokens=0, output_tokens=0)
+        builder = CharacterExtractionBuilder.load(corpus, placeholder, paths.auto_characters)
+        if builder.restarted or not builder.processed:
+            print("[건너뜀] 이어 쓸 수 있는 추출 결과가 없습니다.")
+            return
+        result = builder.recheck()
+        builder.save(paths.auto_characters)
+        print(
+            f"[재검사] 이름 표기 정리 {result['renamed_mentions']}개 · 되살린 노트·요약·설명 {result['restored']}개 · "
+            f"미래 이름으로 다시 거부 {result['rejected_again']}개 · 남은 거부 {len(builder.rejected)}개"
+        )
+        return
     if paths.manual_characters and paths.manual_characters != paths.auto_characters and not args.dry_run:
         print(f"[알림] 이 소설은 손으로 만든 사전({paths.manual_characters})을 씁니다. 추출 결과는 {paths.auto_characters}에 저장되고 앱은 읽지 않습니다.")
     corpus = load_novel(paths.novel, paths.novel.stem)

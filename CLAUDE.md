@@ -112,7 +112,7 @@
 - `form`(정규화·조사 제거)이 그 문단 본문에 글자 그대로 있어야 한다(`omitted` 제외).
 - 새 named 인물의 이름은 그 장 본문에 있어야 한다. 기존 이름과 같으면 자동 병합하지 않고 경고만.
 - `type == name`인데 표기가 이미 다른 인물의 이름이면 정체 공개 후보 → 확인 호출을 통과해야 `identity_links`에 추가.
-- `chapter_notes`·`chapter_summary`에 그 장 시점의 미래 이름(`future_terms`)이나 미래 암시 표현(`verifier.META_SPOILER_PHRASES` + "훗날", "장차", "결국")이 있으면 버린다.
+- `chapter_notes`·`chapter_summary`에 그 장 시점의 미래 이름(`future_terms`)이나 미래 암시 표현(`verifier.META_SPOILER_PHRASES` + "훗날", "장차")이 있으면 버린다. 그 장 본문에 같은 표현이 있으면 허용("결국"은 단계 3에서 뺐다: 장 안의 결말에 흔히 쓰여 『무정』에서 5건 모두 과잉 거부).
 - `seq = chapter.sequence_start + p − 1`(코드 계산).
 - 장마다 저장, 이어서 하기 지원. 기존 `entity_extraction.EntityExtractionBuilder`의 누적 해시·`processed_chapters`·`rejected`·`confirm` 골격을 재사용한다.
 
@@ -367,7 +367,13 @@ B → C 차이가 교수님 지적 4의 직접 근거.
   - 정한 해석(설계 문서에 없던 세부): `recognize`는 사람마다 **대표 ID 하나**를 돌려주고(라우터의 인물 수가 정확하도록), 조회 메서드가 cluster로 확장한다. 링크 `a → b`에서 b(밝혀진 정체)가 대표. `co_paragraphs`는 "한 사람이 나온 문단에서 나머지 모두가 ±window 안(같은 장)"이고 같은 인물로 밝혀진 ID는 한 사람. `future_terms`는 `bind` 후 이미 읽은 본문에 같은 글자가 있으면 뺀다(『무정』 부사 "우선" 대책). 공개 후 첫 등장은 공개 전 정체까지 거슬러 간다(카이든 → 1권 1장 "아들"). `characters.json`의 `first_seq`는 읽지 않는다(계산).
   - 앱 사이드바는 cutoff까지 등장한 인물 수만 표시. 샘플 소설은 지정이 없으면 `sample_characters.json`을 쓴다. 『무정』은 사전이 없어 인물 인식 없이 동작(평가 결과 단계 1과 같음).
   - `prepare`의 옛 사전 추출·`--compare`는 제거. summaries는 장·권 요약만(장 요약을 사전 추출 결과로 바꾸고 10장 구간 요약 `G`로 가는 것은 단계 3 이후).
-- [ ] 단계 3 사전 추출
+- [x] 단계 3 사전 추출 (2026-12-01)
+  - 구현: `extraction.py` `CharacterExtractionBuilder`(장마다 Claude 구조화 출력 1회 + 정체 공개 확인 호출, 코드 검증·`rejected`·`warnings`, 장마다 저장·이어서 하기, 실행 끝 `scrub_future_terms`, API 없는 `recheck`/`--recheck`), `ClaudeCharacterExtractor`(스트리밍, effort medium, `UsageLogger`), `estimate_extraction`(1~5장 실측 보정), CLI `python -m spoiler_rag.extraction`. `prepare --extract [--until N]`, Claude 요약은 `--summarize`일 때만, `config.MANUAL_CHARACTERS` 버그 수정. 테스트 181개(`tests/test_extraction.py` 39개 + `tests/fixtures/sample_characters/`). 상세는 CHANGELOG.
+  - 정한 해석: 다른 인물의 이름인 표기를 쓰면 확인을 통과해야 받고, 통과하면 표기는 원래 주인 쪽 mention으로 남긴다(두 인물은 링크로 묶임). 등장 문단이 하나도 남지 않은 새 인물은 버린다. 인물 설명(`note`)은 그 인물이 처음 나온 장 끝 기준으로 미래 이름을 검사. 이름 표기는 꼬리(조사·"라고"·"이가"·"아/야")를 뗀 결과가 아는 이름·label일 때만 뗀다. 미래 암시 표현에서 "결국"을 뺐고, 그 장 본문에 같은 표현이 있으면 허용(§5.1 수정, 사용자 동의).
+  - 『무정』 126장 완료: `data/derived/mujeong/characters.json`. 인물 115명(named 24), mention 3,712(name 1,928 · description 754 · omitted 644 · pronoun 386), 문단 1,538/1,672개에 인물 기록, 노트 614, 장 요약 125(12장 없음). 정체 공개 1건 계월향(C043) → 박영채(C009) seq 390. 거부 41(표기 불일치 18, 정체 공개 확인 실패 12 — 모두 잘못된 연결 차단, 기타 11). 비용 약 $0.69(시험 2회 + 실수로 두 프로세스 동시 실행한 중복 포함, 한 번이면 약 $0.46).
+  - 알려진 품질 문제(§8.4 사전 품질 평가에서 검수): 대명사 연결 오류 예 seq 1068 "자기"를 영채로 기록(문맥상 병욱일 가능성). 박진사·박응진(영채 아버지)이 별개 인물(늦게 연결되는 쪽 오류, 규칙상 허용). "할머니"처럼 일반 호칭이 name으로 들어간 경우가 있어 이름 인식·`future_terms`에 영향 가능. 이름 인식은 "형식"·"우선" 오인식 한계 그대로.
+  - 『무정』 회귀 평가(BM25, 사전 사용): 유출 0, 근거 적중 12/16(변화 없음).
+  - 운영 주의: 추출은 같은 `characters.json`을 장마다 덮어쓰므로 **두 프로세스를 동시에 돌리지 않는다**(2026-12-01 실제로 겹쳐 비용 중복).
 - [ ] 단계 4 질문 유형 판별
 - [ ] 단계 5 검색 결합과 답변
 - [ ] 단계 6 화면
@@ -376,10 +382,11 @@ B → C 차이가 교수님 지적 4의 직접 근거.
 
 - 단가(`config.PRICES_USD_PER_MTOK`, 2026-11-30 사용자 입력, 100만 토큰당 달러): `text-embedding-3-small` 0.02 / `claude-haiku-5-5` 입력 0.1·출력 0.5 / `claude-sonnet-5-5` 입력 2·출력 10.
 
-다음 세션 시작점: **단계 3 (사전 추출, `extraction.py`).**
-- 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 142개 통과 확인.
-- 할 일(§5.1, §7 단계 3): 장 순서 추출기 `extraction.py`(지시문, `<known_characters>`, `<chapter>` 문단 번호, 구조화 출력 스키마, 코드 검증 규칙, 정체 공개 확인 호출, 장마다 저장·이어서 하기, `prompt_version: dict-v1`). 출력은 단계 2의 `characters.json` v2 형식 그대로(`CharacterDict.from_dict`로 읽혀야 함). 옛 `EntityExtractionBuilder` 골격은 `git show f6df120:spoiler_rag/entity_extraction.py`.
-  - 테스트: `tests/fixtures/sample_characters/`에 장별 가짜 응답 JSON → `FakeCharacterExtractor`. 장 k 프롬프트에 k 이후 본문·이름 없음 / 규칙별 거부(`rejected`) / 정체 공개 확인 / 이어서 하기 / 노트·요약의 미래 표현(`future_terms` + `META_SPOILER_PHRASES` + 훗날·장차·결국) 거부. 가짜 추출 결과가 `data/sample_characters.json`과 같은 공개 시점을 내는지 비교하면 좋다.
-  - `prepare`에 사전 추출 단계(`--until`, `--dry-run` 예상 토큰·비용). Claude 호출에 `UsageLogger`를 붙인다.
-  - 『무정』: dry-run을 사용자에게 보여 승인 → `--until 5` → 보고(인물 수, type별 mention 수, 거부 사유 분포, 표본 10개, 실측 토큰으로 126장 비용 재추정) → 승인 → 126장. 결과는 `data/derived/mujeong/characters.json`(앱·평가가 자동으로 읽음).
-- 주의: 이름 인식은 글자 일치라 『무정』의 "형식"(일반 명사)·"우선"(부사)을 인물로 잘못 볼 수 있다(테스트 `test_name_that_is_also_a_common_word_is_a_known_limitation`). 사전이 생기면 eval 결과(라우팅)가 달라질 수 있으니 `tests/test_mujeong_eval.py` 하한을 다시 확인한다.
+다음 세션 시작점: **단계 4 (질문 유형 판별, `names.py`·`intents.py`·`router.py`).** 새 세션에서 "CLAUDE.md 읽고 단계 4 시작해줘".
+- 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 181개 통과 확인.
+- 할 일(§5.2, §7 단계 4):
+  - `names.py`: 이름 인식(`CharacterDict.recognize` 활용), 모르는 이름 판정(질문 낱말 중 cutoff 이하 본문 어휘에 없고 cutoff 이하 인물 이름과 자모 편집거리 ≤ 2) + 제안(cutoff 이하 이름만).
+  - `intents.py`: 의도 4가지(first/activity/summary/general). `data/intent_examples.json` 초안(의도별 20~30개, `{인물}`·`{인물1}`·`{인물2}` 자리표시, 평가 질문과 겹치지 않게) → **사용자 확인** → 임베딩해 Chroma 별도 컬렉션 `intents`(비용은 아주 작지만 dry-run 보여 주고 승인). 인식된 이름을 자리표시로 바꿔 임베딩 → 상위 k=5 유사도 가중 투표, 최고 유사도 < `INTENT_MIN_SIM`이면 general. 질문 임베딩 메모리 캐시.
+  - `router.py`: 인물 수 × 의도 → 7유형(§5.2 결정 순서표).
+  - 테스트(FakeEmbedder): 결정 순서표, 자리표시 치환, 기준값 미만 → general, 이름 인식이 cutoff 이하만, 모르는 이름 제안이 cutoff 이하 이름만. 『무정』 사전이 생겼으므로 "형식"·"우선"·"할머니" 같은 일반 낱말 이름 오인식을 실제 사전으로 확인.
+- 단계 5 이후로 미룬 것: 장 요약을 사전 추출 결과(`chapter_summaries`)로 바꾸고 10장 구간 요약 `G`(summaries.py). 근거 같은 장 ±1문단, 채널 출처 기록.

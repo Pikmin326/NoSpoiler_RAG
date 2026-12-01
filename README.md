@@ -1,15 +1,14 @@
 # Spoiler-safe RAG — 초기 버전
 
-## 이번 변경의 요점 (v2 단계 2: 인물 사전 데이터 모델)
+## 이번 변경의 요점 (v2 단계 3: 인물 사전 추출)
 
 상세 내용은 [CHANGELOG.md](CHANGELOG.md), 개편 설계와 진행 상황은 [CLAUDE.md](CLAUDE.md), 데이터 흐름은 [DATA_FLOW.md](DATA_FLOW.md)를 보세요.
 
-- **별칭 사전 → 인물 사전**: `entities.py`(별칭·`known_seq`)를 지우고 `characters.py`의 `CharacterDict`로 바꿨습니다. 사전은 "어느 문단(seq)에 어느 인물이 어떤 표기로 나왔는가"(`mentions`)를 저장하고, 이름을 알게 되는 시점·첫 등장은 여기서 계산합니다.
-- **대명사·묘사·생략 주어**: mention마다 type(`name`/`pronoun`/`description`/`omitted`)을 둡니다. 기본 검색은 `omitted`를 뺀 세 가지(`config.MENTION_TYPES`, 환경 변수 `SPOILER_RAG_MENTION_TYPES`로 변경).
-- **정체 공개**: 숨은 정체는 별개 인물로 두고 `identity_links`(공개 seq)로만 묶습니다. 공개 전에는 별개, 공개 후에는 한 사람입니다.
-- **인물 스냅샷 제거**: 인물 정보는 사전의 장별 노트가 맡습니다. 임시 `R` 인용 ID도 없어졌습니다.
-- **샘플 정답 사전**: `data/sample_characters.json`(손으로 작성, 문단 30개 전부). 회색 기사·하벨의 아들 → 카이든 정체 공개 포함.
-- **사전 자동 추출은 단계 3에서 다시 붙습니다.** 옛 추출기(`entity_extraction.py`)는 지웠고, 그동안 『무정』은 사전 없이(인물 인식 없이) 동작합니다.
+- **장 순서 추출기 `extraction.py`**: 장마다 Claude 호출 1회(구조화 출력)로 새 인물, 문단별 mention(이름·대명사·묘사·생략 주어), 장별 인물 노트, 장 요약을 받습니다. 장 k의 입력은 장 k 본문과 k−1장까지의 사전뿐입니다.
+- **코드 검증**: 문단 번호·표기가 본문에 실제로 있는지 확인하고, 위치(seq)는 코드가 계산합니다. 정체 공개는 확인 호출이 "본문에 명시"라고 하고 근거 문장이 본문과 일치할 때만 연결합니다. 노트·요약의 미래 암시 표현과 그 시점의 미래 이름은 버립니다.
+- **장마다 저장, 이어서 하기**: 멈춰도 같은 명령으로 다음 장부터 이어서 합니다. `--recheck`는 API 없이 저장된 결과를 바뀐 규칙으로 다시 검사합니다.
+- **비용이 드는 단계는 플래그로만**: `prepare --extract`(사전), `--summarize`(Claude 요약), `--embed`(임베딩). 플래그가 없으면 예상 토큰·비용만 보여 줍니다.
+- **『무정』 사전 완성**: 126장, 인물 115명, mention 3,712개, 정체 공개 1건(계월향 → 박영채). 비용 약 $0.69(시험·중복 실행 포함).
 
 ---
 
@@ -37,10 +36,13 @@ Copy-Item .env.example .env   # 그 뒤 .env를 열어 ANTHROPIC_API_KEY 값을 
 # 명령줄
 .\.conda\python.exe -m spoiler_rag.cli --book 1 --chapter 4 "회색 기사는 누구야?"
 
-# 소설 준비: 구조 인식 → 신경망 임베딩 → (인물 사전, 단계 3) → 요약 생성 (run_app.bat이 자동으로 실행)
+# 소설 준비: 구조 인식 → 신경망 임베딩 → 인물 사전 추출 → 요약 생성 (run_app.bat이 자동으로 실행)
 .\.conda\python.exe -m spoiler_rag.prepare                                   # 중간에 멈춰도 이어서 진행
 .\.conda\python.exe -m spoiler_rag.prepare --dry-run                         # API 없이 예상 토큰·비용만 출력
 .\.conda\python.exe -m spoiler_rag.prepare --embed                           # 문단 임베딩 인덱스 생성 (OPENAI_API_KEY, 비용 발생)
+.\.conda\python.exe -m spoiler_rag.prepare --extract --until 5               # 인물 사전을 앞 5장까지 추출 (ANTHROPIC_API_KEY, 비용 발생)
+.\.conda\python.exe -m spoiler_rag.prepare --summarize                       # 요약을 Claude로 생성 (비용 발생, 없으면 추출식)
+.\.conda\python.exe -m spoiler_rag.extraction --novel data/novels/mujeong --recheck   # API 없이 사전을 지금 규칙으로 재검사
 .\.conda\python.exe -m spoiler_rag.prepare --rebuild                          # 요약·임베딩을 처음부터
 .\.conda\python.exe -m spoiler_rag.prepare --no-llm                           # API 없이 (요약은 추출식)
 
