@@ -52,6 +52,10 @@ README 최상단에는 구조적 요점만 적고, 상세한 변경 내용은 �
 - 결과(dict-v2, 68건): 엄격 63/68 = 0.926, 문단 연결 67/68 = 0.985. 틀림 = 명시 주어 중복 4(22, 24, 27, 1267) + 대화 교대 1(30). 66/68이 단독 기록, 22·24·27은 이름 기록이 빠져 omitted만 있음(C는 놓침). 사전 전체 omitted 602 중 단독 584.
 - 테스트: `test_omitted_precision_counts_explicit_subject_as_linked`. 전체 359개.
 
+### coverage A~D (gold 사용자 확정, 2026-12-02)
+- `eval/coverage_questions.json` status confirmed, gold 88문단(원문을 읽고 정함, 추출기 출력 안 씀).
+- 결과(`docs/평가_coverage_dense.md`): 근거 coverage A 0.194 · B 0.207 · C 0.257 · D 0.257, 입력 coverage A 0.308 · B 0.307 · C 0.373 · D 0.373, 사전 후보 recall B 0.530 · C 0.851 · D 0.913, MRR C 0.330 · D 0.391. B → C가 대명사·묘사 보완의 효과, C → D는 순위(MRR)만 오르고 coverage는 같음. 후보 recall에 비해 근거 coverage가 낮아 사전 후보 안의 순위가 병목.
+
 ### 사전 보정 파일과 분리 의심 보고서
 - `data/derived/<작품>/character_fixes.json`(`characters.apply_fixes`): `splits`(표기·문단으로 mention을 다른/새 인물로 옮김), `unlinks`, `links`(kind=fix). 항목마다 seq·근거 문장 필수, `bind` 때 근거 문장이 그 문단에 있는지 확인. `CharacterDict.load`가 같은 폴더의 파일을 자동 적용하고 `fixes`(FixReport)에 적용 건수·건너뜀·불일치를 남긴다. `answer.load_sources`가 실행 기록(stderr)에 남긴다(화면에는 내지 않음).
 - `scripts/split_report.py`(API 없음): A 이름 없는 인물의 마지막 등장 뒤 N장 안에 처음 나온 인물 중 같은 묘사 낱말 또는 (주인공급을 뺀) 함께 나온 인물이 겹치는 경우, B 같은 호칭으로 끝나는 이름 없는 인물(같은 문단에 나온 적 없고 시기가 가까움), C 서로의 변형이 아닌 이름 표기 무리. `--report`면 `docs/사전_분리의심_<작품>.md`. dict-v1 『무정』에서 A 53·B 19·C 14건, 오류 ①②③④가 모두 목록에 있다.
