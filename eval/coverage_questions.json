@@ -1,22 +1,22 @@
 {
   "version": 1,
   "status": "draft",
-  "_comment": "§8.2 인물 질문 coverage 평가 문항. chapter = 독자가 읽은 장(1권). scene = 답이 있는 장(정답 문단을 찾을 곳, 확인용). gold = 정답 문단 seq: 사용자 확인 뒤 원문을 읽고 채운다(추출기 출력은 쓰지 않는다). 시나리오 S3 장면 / S4 행적 / S5 관계 / S6 첫 만남(CLAUDE.md §2).",
+  "_comment": "§8.2 인물 질문 coverage 평가 문항. chapter = 독자가 읽은 장(1권). scene = 답이 있는 장(정답 문단을 찾을 곳, 확인용). gold = 정답 문단 seq: 사용자 확인 뒤 원문을 읽고 채운다(추출기 출력은 쓰지 않는다). 시나리오 S3 장면 / S4 행적 / S5 관계 / S6 첫 만남(CLAUDE.md §2). C12(형식-영채 관계)는 gold를 장면 전체가 아니라 핵심 사건 문단으로 정한다: 4~5장(재회), 7~17장(영채의 과거), 37~40장(청량사), 44~45장(형식의 고민), 49~50장(편지), 56~57장(평양 수색). note는 문항을 바꾼 이유·정답 후보(2026-12-01 사용자 지정, gold 확정 전).",
   "questions": [
-    {"id": "C01", "scenario": "S3", "chapter": 60, "question": "영채가 평양 간다고 할 때 노파한테 뭐라고 했지?", "scene": [48], "gold": []},
+    {"id": "C01", "scenario": "S3", "chapter": 60, "question": "영채가 평양 간다고 할 때 노파한테 뭐라고 했지?", "scene": [48, 49], "gold": []},
     {"id": "C02", "scenario": "S3", "chapter": 60, "question": "영채가 청량리에서 돌아와 노파 앞에서 입술을 깨문 건 왜야?", "scene": [42], "gold": []},
     {"id": "C03", "scenario": "S3", "chapter": 60, "question": "형식이 영채를 아내로 삼을지 고민하다 망설인 이유가 뭐였지?", "scene": [44, 45], "gold": []},
     {"id": "C04", "scenario": "S3", "chapter": 30, "question": "영채는 아버지를 구하려고 무엇을 했어?", "scene": [15], "gold": []},
-    {"id": "C05", "scenario": "S3", "chapter": 30, "question": "배학감은 학생들에게 왜 미움을 받았어?", "scene": [20, 21], "gold": []},
-    {"id": "C06", "scenario": "S3", "chapter": 100, "question": "선형은 형식과 약혼한 뒤 형식을 어떻게 생각했어?", "scene": [96], "gold": []},
+    {"id": "C05", "scenario": "S3", "chapter": 20, "question": "영채가 외가에 있을 때 누가 구박했어?", "scene": [7], "gold": [], "note": "정답 후보 seq 128. 영채는 그 문단에서 '저'로만 나온다(대명사 문단 보완 확인)."},
+    {"id": "C06", "scenario": "S3", "chapter": 80, "question": "형식은 영채가 죽은 줄 알고 자기를 어떻게 탓했어?", "scene": [75], "gold": [], "note": "정답 후보 seq 703. 형식은 그 문단에서 '나'로만 나온다."},
     {"id": "C07", "scenario": "S3", "chapter": 100, "question": "병욱이 형식을 아직 사랑하느냐고 묻자 영채는 뭐라고 했어?", "scene": [89], "gold": []},
-    {"id": "C08", "scenario": "S3", "chapter": 126, "question": "우선은 영채가 같은 열차에 탄 걸 알고 어떤 마음이었어?", "scene": [110], "gold": []},
+    {"id": "C08", "scenario": "S3", "chapter": 100, "question": "병욱의 아버지는 병욱의 혼사를 어떻게 하려 했어?", "scene": [93], "gold": [], "note": "정답 후보 seq 1085~1086. 병욱은 그 문단에서 '딸'로만 나온다."},
     {"id": "C09", "scenario": "S3", "chapter": 126, "question": "병욱은 삼랑진에서 수재민을 위해 무엇을 했어?", "scene": [122, 123], "gold": []},
-    {"id": "C10", "scenario": "S4", "chapter": 60, "question": "지금까지 우선이 한 일 정리해 줘", "scene": [1, 37, 38, 39, 46, 47, 53], "gold": []},
-    {"id": "C11", "scenario": "S4", "chapter": 100, "question": "지금까지 병욱이 한 일 정리해 줘", "scene": [88, 89, 90, 91, 92, 100], "gold": []},
+    {"id": "C10", "scenario": "S4", "chapter": 60, "question": "지금까지 우선이 한 일 정리해 줘", "scene": [1, 37, 38, 39, 40, 46, 47, 48, 49, 53], "gold": []},
+    {"id": "C11", "scenario": "S4", "chapter": 100, "question": "지금까지 병욱이 한 일 정리해 줘", "scene": [87, 88, 89, 90, 91, 92, 93, 94, 100], "gold": []},
     {"id": "C12", "scenario": "S5", "chapter": 60, "question": "형식이랑 영채 사이에 지금까지 무슨 일 있었어?", "scene": [4, 6, 16, 39, 41, 50], "gold": []},
-    {"id": "C13", "scenario": "S5", "chapter": 90, "question": "형식과 선형은 어떻게 약혼하게 됐어?", "scene": [76, 77, 80, 82, 83], "gold": []},
-    {"id": "C14", "scenario": "S6", "chapter": 100, "question": "영채가 병욱을 처음 만난 건 언제, 어디서야?", "scene": [88, 89], "gold": []},
-    {"id": "C15", "scenario": "S6", "chapter": 70, "question": "형식은 계향을 처음 어디서 만났어?", "scene": [59], "gold": []}
+    {"id": "C13", "scenario": "S5", "chapter": 90, "question": "형식과 선형은 어떻게 약혼하게 됐어?", "scene": [75, 76, 77, 80, 82, 83, 84], "gold": []},
+    {"id": "C14", "scenario": "S6", "chapter": 100, "question": "영채가 병욱을 처음 만난 건 언제, 어디서야?", "scene": [87, 88], "gold": []},
+    {"id": "C15", "scenario": "S6", "chapter": 70, "question": "형식은 계향을 처음 어디서 만났어?", "scene": [58, 59], "gold": []}
   ]
 }

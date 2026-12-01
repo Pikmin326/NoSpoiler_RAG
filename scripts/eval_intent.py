@@ -5,7 +5,10 @@
     .\\.conda\\python.exe scripts\\eval_intent.py --dense --report
 
 문항: eval/intent_questions.json. 이름 인식·모르는 이름·의도 분류를 모두 거친 최종 유형(7유형)과 의도를 정답과 비교한다.
-의도 정답은 인물 수와 함께 결정표에서 같은 유형이 되면(예: 인물 1명의 summary와 activity) 유형 기준으로는 맞음이다.
+주 지표는 유형 정확도다(답변에 쓰는 근거를 정하는 것은 유형). 의도는 결정표에서 같은 유형이 되는 의도를
+`allowed_intents`로 함께 맞음 처리한다(예: 인물 1명의 summary와 activity). `allowed_types`는 인물 0명이라
+의도에 따라 갈리는 유형을 허용하고, `pair`가 같은 문항(미래 이름 vs 없는 이름)은 판별 유형이 서로 같아야 한다.
+`characters`가 있으면 인식한 인물(display_name)도 맞춰 본다.
 """
 
 from __future__ import annotations
@@ -56,17 +59,27 @@ def evaluate(dense: bool = False, questions: list[dict] | None = None) -> dict:
             "neighbors": [list(n) for n in route.intent.neighbors[:3]],
             "type": route.qtype.value, "characters": names,
             "unknown": [route.unknown.word, route.unknown.suggestion] if route.unknown else None,
-            "intent_ok": route.intent.intent == q["intent"], "type_ok": route.qtype.value == q["type"],
+            "intent_ok": route.intent.intent in q.get("allowed_intents", [q["intent"]]),
+            "type_ok": route.qtype.value in q.get("allowed_types", [q["type"]]),
+            "pair": q.get("pair"),
+            "characters_ok": (names == q["characters"]) if "characters" in q else None,
             "ms": round(elapsed * 1000, 1),
         })
     n = len(rows) or 1
     methods = Counter(r["method"] for r in rows)
+    pairs: dict[str, set[str]] = {}
+    for r in rows:
+        if r["pair"]:
+            pairs.setdefault(r["pair"], set()).add(r["type"])
+    named = [r for r in rows if r["characters_ok"] is not None]
     summary = {
         "channels": rag.retriever.available_channels,
         "methods": dict(methods),
         "questions": len(rows),
         "type_accuracy": f"{sum(r['type_ok'] for r in rows)}/{len(rows)}",
         "intent_accuracy": f"{sum(r['intent_ok'] for r in rows)}/{len(rows)}",
+        "pairs_consistent": f"{sum(len(t) == 1 for t in pairs.values())}/{len(pairs)}",
+        "characters_accuracy": f"{sum(r['characters_ok'] for r in named)}/{len(named)}",
         "by_expected_type": {
             t: f"{sum(r['type_ok'] for r in rows if r['expected_type'] == t)}/{sum(r['expected_type'] == t for r in rows)}"
             for t in dict.fromkeys(r["expected_type"] for r in rows)
@@ -80,12 +93,14 @@ def evaluate(dense: bool = False, questions: list[dict] | None = None) -> dict:
 def markdown_report(report: dict, mode: str) -> str:
     s = report["summary"]
     lines = [f"# 의도 분류·질문 유형 (§8.4) — {mode}", "",
-             f"분류 방법: {s['methods']} · 문항 {s['questions']}개 · 유형 정확도 {s['type_accuracy']} · 의도 정확도 {s['intent_accuracy']} · 질문당 평균 {s['mean_ms']}ms", "",
+             f"분류 방법: {s['methods']} · 문항 {s['questions']}개 · **유형 정확도 {s['type_accuracy']}** (주 지표) · "
+             f"의도 정확도 {s['intent_accuracy']} (허용 의도 포함) · 짝 일치 {s['pairs_consistent']} · "
+             f"인물 인식 {s['characters_accuracy']} · 질문당 평균 {s['mean_ms']}ms", "",
              "| 정답 유형 | 맞음 |", "|---|---|"]
     lines += [f"| {t} | {v} |" for t, v in s["by_expected_type"].items()]
     lines += ["", "## 틀린 문항", "", "| ID | 장 | 질문 | 정답 유형 | 판별 유형 | 의도 | 최고 유사도 | 인물 |", "|---|---|---|---|---|---|---|---|"]
     for r in report["results"]:
-        if not r["type_ok"]:
+        if not r["type_ok"] or r["characters_ok"] is False:
             sim = f"{r['top_sim']:.2f}" if r["top_sim"] is not None else "-"
             lines.append(f"| {r['id']} | {r['chapter']} | {r['question']} | {r['expected_type']} | {r['type']} | {r['intent']} | {sim} | {', '.join(filter(None, r['characters']))} |")
     return "\n".join(lines) + "\n"
@@ -106,7 +121,10 @@ def main() -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     s = report["summary"]
-    print(f"분류 {s['methods']} · 유형 {s['type_accuracy']} · 의도 {s['intent_accuracy']} · 평균 {s['mean_ms']}ms")
+    print(
+        f"분류 {s['methods']} · 유형 {s['type_accuracy']} (주 지표) · 의도 {s['intent_accuracy']} · "
+        f"짝 일치 {s['pairs_consistent']} · 인물 인식 {s['characters_accuracy']} · 평균 {s['mean_ms']}ms"
+    )
     print("정답 유형별:", s["by_expected_type"])
     for r in report["results"]:
         if not r["type_ok"]:

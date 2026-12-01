@@ -27,7 +27,8 @@ from spoiler_rag.extraction import (
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "sample_characters"
-_QUESTION = re.compile(r"<question>이 본문에 '(.+?)'와\(과\) '(.+?)'가")
+# 정체 공개("이 본문에 'a'와(과) 'b'가 …")와 same_as("이 장의 'a'이(가) 위 기존 인물 'b'와(과) …") 질문 모두에서 두 이름을 꺼낸다.
+_QUESTION = re.compile(r"<question>[^']*'(.+?)'[^']*'(.+?)'")
 
 
 def load_fixture(label: str) -> dict:
@@ -168,7 +169,7 @@ def test_fake_extraction_reproduces_the_hand_written_dictionary(full, tmp_path):
     assert links == sorted((ref.name(x.a), ref.name(x.b), x.seq, x.evidence) for x in ref.identity_links)
     assert report.links == 2 and report.rejected == 0 and report.warnings == 0
     saved = json.loads(path.read_text(encoding="utf-8"))
-    assert saved["extraction"]["prompt_version"] == "dict-v1" and saved["extraction"]["complete"] is True
+    assert saved["extraction"]["prompt_version"] == extraction.PROMPT_VERSION and saved["extraction"]["complete"] is True
     assert saved["version"] == 2
 
 

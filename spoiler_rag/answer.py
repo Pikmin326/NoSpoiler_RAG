@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -73,6 +74,11 @@ def load_sources(
     stem = Path(novel_path).stem
     corpus = load_novel(novel_path, characters.series_id or stem, characters.series_title or stem)
     characters.bind(corpus)
+    if characters.fixes.describe():
+        # 보정 건수는 화면에 내지 않고(읽은 위치와 무관한 정보) 실행 기록으로만 남긴다.
+        print(f"[인물 사전] {characters.fixes.describe()} · {characters.fixes.path}", file=sys.stderr)
+        for line in characters.fixes.skipped + characters.fixes.evidence_mismatch:
+            print(f"  - {line}", file=sys.stderr)
     return corpus, paragraph_chunks(corpus), characters
 
 

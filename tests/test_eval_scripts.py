@@ -80,3 +80,20 @@ def test_omitted_review_rows(tmp_path):
         w.writeheader()
         w.writerows(rows)
     assert len(list(csv.DictReader(out.open(encoding="utf-8-sig")))) == len(rows)
+
+
+def test_omitted_review_carries_judgments_by_seq_and_person():
+    from spoiler_rag.characters import Character, CharacterDict, Mention
+
+    old = CharacterDict([Character("C087", "unnamed", "여학생")], [Mention(1016, "C087", "여학생", "description")])
+    new = CharacterDict([Character("C080", "named", "병욱")], [Mention(1016, "C080", "여학생", "description")])
+    mapping = make_omitted_review.id_mapping(old, new)
+    assert mapping == {"C087": "C080"}  # 재추출로 번호가 바뀌어도 같은 사람으로 짝짓는다
+    old_rows = [
+        {"seq": "1016", "char": "C087", "judgment": "맞음", "error_type": "", "correct": "", "memo": "병욱"},
+        {"seq": "1017", "char": "C087", "judgment": "맞음", "error_type": "", "correct": "", "memo": ""},
+    ]
+    rows = [{"seq": 1016, "char": "C080", "judgment": ""}, {"seq": 1020, "char": "C080", "judgment": ""}]
+    stats = make_omitted_review.carry_judgments(rows, old_rows, mapping)
+    assert stats == {"carried": 1, "new": 1, "dropped": 1}
+    assert rows[0]["judgment"] == "맞음" and rows[0]["memo"] == "병욱" and rows[1]["judgment"] == ""

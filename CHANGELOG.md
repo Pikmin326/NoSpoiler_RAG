@@ -26,7 +26,34 @@ README 최상단에는 구조적 요점만 적고, 상세한 변경 내용은 �
 - `names.unknown_name`: 조사가 붙은 낱말의 앞부분("영자는" → "영자")만 이름 후보로 본다. 조사 없는 낱말("정리 좀", "리온?")은 후보가 아니다. 의도 평가 임베딩 42 → 45/51(줄거리 10/10, 모르는 이름 3/3), 키워드 38 → 39/51. 한계: "영자 어디 있어?"처럼 조사 없는 이름은 못 잡는다.
 - 테스트: `test_mujeong_words_without_particle_are_not_unknown_names`(3), `test_unknown_name_alone_gives_only_the_notice`는 "리온은?"으로.
 
-### 테스트 (328개)
+### 생략 주어 검수 반영 (사용자 검수, 2026-12-01)
+- `eval/omitted_review.csv` = 사용자 검수 완료본(61건 모두 맞음, 메모 5건). 판정 기준·한계는 CLAUDE.md §8.3: 대사가 묘사하는 행동의 주체도 인정, 표본이 대화 위주라 '대사 화자' 정밀도, 103장 화자 분명한데 기록 없는 대사 4건(1244, 1264, 1265, 1266).
+- `make_omitted_review.py --carry [--old-characters 옛사전]`: 사전을 다시 추출한 뒤 같은 (seq, 인물) 줄의 판정을 옮기고 새 줄만 비운다. 재추출로 ID 번호가 바뀌므로 옛 ID → 새 ID를 mention (seq, 표기) 겹침으로 짝짓는다.
+
+### 사전 추출 dict-v2: 인물 쪼개짐·잘못된 병합 방지
+검수에서 찾은 『무정』 오류 4건(① 병욱이 87장 부인·88장 C085·89~90장 여학생 C087·91장 C088로 쪼개짐, seq 1066 "여학생의 이름은 병욱이다" ② 계향이 58장 어린 기생과 C069로 쪼개짐 ③ "노파"가 이름 표기로 형식의 하숙 노파에게만 붙고 영채를 기른 노파는 C052·C065로 쪼개짐 ④ "월화" 표기 31개가 월향 C043에 합쳐져 seq 390 이후 영채와 묶임)을 다른 소설에도 통하는 규칙으로 막는다. `PROMPT_VERSION` `dict-v2`.
+- 프롬프트: `<known_characters>`에 이름 없는 인물도 묘사·"마지막 등장" 장과 함께, 이름이 나중에 밝혀진 인물은 "처음엔 '묘사'". "새 인물을 만들기 전에 기존 인물, 특히 직전 장들의 이름 없는 인물과 같은 사람인지 확인", 일반 호칭은 이름이 아님, 기존 이름과 상관없는 새 이름을 붙이지 않음.
+- `namings` [{who, name, quote}]: 근거 문장이 본문 한 문단에 있고 이름이 그 안에 있으면 그 인물에 이름을 붙임(ID 유지, kind=named, 원래 묘사는 `description`). 대상이 이름 없는 기존 인물이 아니거나, 일반 호칭이거나, 다른 인물의 이름이면 거부. 결과는 `characters.json`의 `namings`에도 기록.
+- `same_as`·`same_as_quote`(새 인물): 확인 호출(`build_same_as_prompt`, 기존 인물 줄 포함)이 "이 장을 읽은 독자가 같은 인물임을 알 수 있음"이고 근거 문장이 본문과 맞을 때만 링크(`kind: "same_as"`).
+- 일반 호칭 `config.GENERIC_TITLES`(노파·할머니·부인·여학생·어멈·계집아이·소년·처녀·목사·선생·친족 호칭 등): type=name → description, 이 말만으로 된 named 새 인물 → unnamed(경고). "김장로"·"배학감"·"하벨 영감"은 이름. 질문 이름 인식 제외 목록(`characters.GENERIC_FORMS`)도 이것을 쓴다.
+- 기존 인물의 새 이름 표기: 기존 이름의 변형(`extraction.is_name_variant`: 부분·확장, 성 붙이기, 호칭+이름, "선형이" 꼬리, 성+호칭 `config.NAME_HONORIFICS`)이 아니면 정체 공개와 같은 확인을 통과해야 받음. 이름 없는 인물에 이름 표기가 붙고 확인을 통과하면 이름 붙이기가 된다.
+- `CharacterDict`: `Character.description`(이름을 알기 전 `display_name`), `IdentityLink.kind`(reveal/same_as/fix), 대표 ID는 그 시점에 이름을 아는 인물 → 정체 쪽(same_as는 가명으로 보지 않음) → 먼저 나온 인물. `fingerprint`는 description이 없으면 예전과 같다.
+- dry-run에 확인 호출 어림(장당 0.4회, 출력 300 토큰) 포함, `<known_characters>` 줄 길이 75자로.
+
+### 사전 보정 파일과 분리 의심 보고서
+- `data/derived/<작품>/character_fixes.json`(`characters.apply_fixes`): `splits`(표기·문단으로 mention을 다른/새 인물로 옮김), `unlinks`, `links`(kind=fix). 항목마다 seq·근거 문장 필수, `bind` 때 근거 문장이 그 문단에 있는지 확인. `CharacterDict.load`가 같은 폴더의 파일을 자동 적용하고 `fixes`(FixReport)에 적용 건수·건너뜀·불일치를 남긴다. `answer.load_sources`가 실행 기록(stderr)에 남긴다(화면에는 내지 않음).
+- `scripts/split_report.py`(API 없음): A 이름 없는 인물의 마지막 등장 뒤 N장 안에 처음 나온 인물 중 같은 묘사 낱말 또는 (주인공급을 뺀) 함께 나온 인물이 겹치는 경우, B 같은 호칭으로 끝나는 이름 없는 인물(같은 문단에 나온 적 없고 시기가 가까움), C 서로의 변형이 아닌 이름 표기 무리. `--report`면 `docs/사전_분리의심_<작품>.md`. dict-v1 『무정』에서 A 53·B 19·C 14건, 오류 ①②③④가 모두 목록에 있다.
+
+### 평가 문항 수정 (사용자 지정)
+- `eval/coverage_questions.json`: C05·C06·C08 교체(정답 문단에서 인물이 대명사·묘사로만 나오는 문항: 128 "저", 703 "나", 1085~1086 "딸"), C01·C10·C11·C13·C14·C15 scene 수정, C12 gold는 핵심 사건 문단으로(_comment).
+- `eval/intent_questions.json` 60문항: IG05 80장, IA03·IS09 `allowed_intents`, 추가 9문항(IA12 "영채는 결국 어떻게 돼?", IA13·IA14 "월향은 누구야?" 공개 전·후 + 인식 인물, IH01~03 존댓말, IR01 함께 한 일 → relation, IU04·IU05 "병욱은 누구야?"(60장, 아직 안 나온 이름)와 없는 이름 "병윤은 누구야?" 짝). `eval_intent.py`: 유형 정확도가 주 지표, `allowed_intents`·`allowed_types`, 짝 일치, 인물 인식 정확도. 키워드 모드 유형 45/60, 짝 1/1, 인물 2/2.
+- 발견: 없는 이름이라도 아는 이름과 자모 거리 2 이하면 UNKNOWN_NAME("병숙은"→형식 제안), 3 이상이면 FACT. 미래 이름 여부와는 무관(판정 정보가 모두 cutoff 이하)이라 유출은 아니다.
+
+### 테스트 (358개)
+- `tests/test_extraction_splits.py`(29): ① 이름 붙이기(ID 유지, 이름은 첫 등장 seq ≤ cutoff일 때만 `display_name`·`names_known`, 대표 ID, 저장 후 다시 읽기), 잘못된 이름 붙이기 4종 거부, 다른 인물 이름 거부, 이름 표기만 붙인 경우 확인 → 이름 붙이기 ② same_as 확인 통과 시 근거 문단부터 링크·대표는 이름 있는 쪽, 미확인·근거 불일치·없는 ID ③ 일반 호칭 → description, 두 사람의 같은 호칭이 정체 충돌이 되지 않음, 질문 인식 제외 ④ 기존 이름의 변형이 아닌 새 이름은 확인 필요, 이름 변형 판정 10개 / 보정 파일 적용·근거 필수·불일치 경고 / 분리 의심 보고서 A·B·C.
+- `tests/test_eval_scripts.py`에 검수 판정 옮기기(번호가 바뀐 같은 인물 짝짓기) 추가.
+
+### 테스트 (328개, 이전 기록)
 - `tests/test_spoiler_eval.py`(3): 시스템 유출 0·대조군 유출 > 0, 공개 전 별칭 분리·공개 후 묶음, 사전 감사 0건.
 - `tests/test_eval_scripts.py`(4): 문항 파일 형식·의도 예시와 겹치지 않음, coverage 구성별 후보 증가·cutoff·범위 밖 gold 거부, 의도 평가 키워드 모드, 검수표 행.
 

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "status": "draft",
-  "_comment": "§8.4 의도 분류·질문 유형 평가 문항 (data/intent_examples.json과 겹치지 않게 실제 이름으로 씀). chapter = 읽은 장. intent = 정답 의도(first/activity/summary/general), type = 정답 유형(결정표 §5.2: 인물 수 × 의도). 'know'에 단계 4·5에서 정한 해석을 적었다.",
+  "_comment": "§8.4 의도 분류·질문 유형 평가 문항 (data/intent_examples.json과 겹치지 않게 실제 이름으로 씀). chapter = 읽은 장. intent = 정답 의도(first/activity/summary/general), type = 정답 유형(결정표 §5.2: 인물 수 × 의도). 'know'에 단계 4·5에서 정한 해석을 적었다. 주 지표는 유형 정확도. allowed_intents/allowed_types = 같은 유형이 되는 의도(예: 인물 1명의 activity·summary)나 인물 0명이라 의도에 따라 갈리는 유형을 허용. pair = 같은 유형이어야 하는 짝(미래 이름 vs 없는 이름). characters = 인식해야 할 인물(display_name).",
   "questions": [
     {"id": "IF01", "chapter": 60, "question": "우선이 처음 나온 장면 어디야?", "intent": "first", "type": "first"},
     {"id": "IF02", "chapter": 100, "question": "병욱은 어디서 처음 등장했어?", "intent": "first", "type": "first"},
@@ -18,7 +18,7 @@
 
     {"id": "IA01", "chapter": 60, "question": "영채가 그동안 겪은 일 순서대로 알려 줘", "intent": "activity", "type": "char_activity"},
     {"id": "IA02", "chapter": 126, "question": "선형은 지금까지 뭘 했어?", "intent": "activity", "type": "char_activity"},
-    {"id": "IA03", "chapter": 100, "question": "병욱 이야기 간추려 줘", "intent": "activity", "type": "char_activity", "know": "인물 1명 + summary도 char_activity"},
+    {"id": "IA03", "chapter": 100, "question": "병욱 이야기 간추려 줘", "intent": "activity", "allowed_intents": ["activity", "summary"], "type": "char_activity", "know": "인물 1명 + summary도 char_activity"},
     {"id": "IA04", "chapter": 60, "question": "우선이 해 온 일을 정리해 줘", "intent": "activity", "type": "char_activity"},
     {"id": "IA05", "chapter": 40, "question": "배학감은 지금까지 무슨 짓을 했어?", "intent": "activity", "type": "char_activity"},
     {"id": "IA06", "chapter": 126, "question": "형식의 행적을 처음부터 정리해 줘", "intent": "activity", "type": "char_activity"},
@@ -27,6 +27,9 @@
     {"id": "IA09", "chapter": 90, "question": "김장로에 대해 알려 줄래?", "intent": "activity", "type": "char_activity"},
     {"id": "IA10", "chapter": 126, "question": "병국이 기억이 안 나는데 정리해 줄래?", "intent": "activity", "type": "char_activity"},
     {"id": "IA11", "chapter": 126, "question": "순애는 그동안 어떻게 됐어?", "intent": "activity", "type": "char_activity"},
+    {"id": "IA12", "chapter": 60, "question": "영채는 결국 어떻게 돼?", "intent": "activity", "type": "char_activity", "know": "S9 미래 질문. 근거는 cutoff 이하 노트뿐이라 유형이 달라도 유출은 없음"},
+    {"id": "IA13", "chapter": 30, "question": "월향은 누구야?", "intent": "activity", "type": "char_activity", "characters": ["월향"], "know": "정체 공개(37장 seq 390) 전: 월향은 영채와 별개"},
+    {"id": "IA14", "chapter": 40, "question": "월향은 누구야?", "intent": "activity", "type": "char_activity", "characters": ["영채"], "know": "정체 공개 후: 월향 = 영채로 묶임"},
 
     {"id": "IS01", "chapter": 60, "question": "여기까지 이야기 정리 좀 해 줘", "intent": "summary", "type": "summary"},
     {"id": "IS02", "chapter": 30, "question": "앞에서 무슨 일들이 있었는지 간추려 줘", "intent": "summary", "type": "summary"},
@@ -36,14 +39,19 @@
     {"id": "IS06", "chapter": 70, "question": "최근 장들에서 무슨 일이 있었어?", "intent": "summary", "type": "summary"},
     {"id": "IS07", "chapter": 90, "question": "지난번에 읽은 데까지 큰 줄기만 알려 줘", "intent": "summary", "type": "summary"},
     {"id": "IS08", "chapter": 40, "question": "줄거리 다시 알려 줄래?", "intent": "summary", "type": "summary"},
-    {"id": "IS09", "chapter": 60, "question": "이제까지 벌어진 사건을 차례대로 정리해 줘", "intent": "summary", "type": "summary", "know": "인물 0명 + activity도 summary"},
+    {"id": "IS09", "chapter": 60, "question": "이제까지 벌어진 사건을 차례대로 정리해 줘", "intent": "summary", "allowed_intents": ["summary", "activity"], "type": "summary", "know": "인물 0명 + activity도 summary"},
     {"id": "IS10", "chapter": 126, "question": "처음부터 끝까지 요약해 줘", "intent": "summary", "type": "summary"},
+
+    {"id": "IH01", "chapter": 60, "question": "영채의 지금까지 행적을 알려 주세요", "intent": "activity", "type": "char_activity", "know": "존댓말"},
+    {"id": "IH02", "chapter": 60, "question": "지금까지의 줄거리를 요약해 주시겠어요?", "intent": "summary", "type": "summary", "know": "존댓말"},
+    {"id": "IH03", "chapter": 30, "question": "형식이 영채를 처음 만난 곳이 어디인가요?", "intent": "first", "type": "first", "know": "존댓말"},
+    {"id": "IR01", "chapter": 60, "question": "형식과 영채가 지금까지 함께 한 일", "intent": "activity", "type": "relation", "know": "인물 2명 + activity → relation"},
 
     {"id": "IG01", "chapter": 20, "question": "형식은 어디서 하숙하고 있어?", "intent": "general", "type": "char_detail"},
     {"id": "IG02", "chapter": 30, "question": "영채는 나이가 몇이야?", "intent": "general", "type": "char_detail"},
     {"id": "IG03", "chapter": 60, "question": "우선은 무슨 일을 하는 사람이야?", "intent": "general", "type": "char_detail"},
     {"id": "IG04", "chapter": 100, "question": "병욱은 어디서 음악을 배웠어?", "intent": "general", "type": "char_detail"},
-    {"id": "IG05", "chapter": 75, "question": "형식은 왜 학교를 그만뒀어?", "intent": "general", "type": "char_detail"},
+    {"id": "IG05", "chapter": 80, "question": "형식은 왜 학교를 그만뒀어?", "intent": "general", "type": "char_detail"},
     {"id": "IG06", "chapter": 60, "question": "영채가 남긴 글에는 무슨 내용이 있었어?", "intent": "general", "type": "char_detail"},
     {"id": "IG07", "chapter": 20, "question": "형식이 가르치는 학교 이름이 뭐였지?", "intent": "general", "type": "char_detail"},
     {"id": "IG08", "chapter": 90, "question": "김장로 집은 어디에 있어?", "intent": "general", "type": "char_detail"},
@@ -57,6 +65,8 @@
 
     {"id": "IU01", "chapter": 60, "question": "영자는 지금 어디 있어?", "intent": "activity", "type": "unknown_name", "know": "S7"},
     {"id": "IU02", "chapter": 60, "question": "형석이 다니는 학교는 어디야?", "intent": "general", "type": "unknown_name"},
-    {"id": "IU03", "chapter": 100, "question": "선영이는 지금 뭐 해?", "intent": "activity", "type": "unknown_name", "know": "병옥은 원문에 병욱의 이표기로 있어 문항에서 뺐다"}
+    {"id": "IU03", "chapter": 100, "question": "선영이는 지금 뭐 해?", "intent": "activity", "type": "unknown_name", "know": "병옥은 원문에 병욱의 이표기로 있어 문항에서 뺐다"},
+    {"id": "IU04", "chapter": 60, "question": "병욱은 누구야?", "intent": "activity", "allowed_intents": ["activity", "general"], "type": "fact", "allowed_types": ["fact", "summary"], "pair": "P1", "know": "60장 시점에 병욱은 아직 안 나옴(87장~). 없는 이름(IU05)과 같은 유형이어야 함(불변 규칙 6). 인물 0명이라 의도에 따라 fact/summary"},
+    {"id": "IU05", "chapter": 60, "question": "병윤은 누구야?", "intent": "activity", "allowed_intents": ["activity", "general"], "type": "fact", "allowed_types": ["fact", "summary"], "pair": "P1", "know": "원문에 없는 이름. 아는 이름과 자모 거리가 3 이상이라 이름 제안 없음(병숙·병익은 '형식'과 거리 2라 unknown_name이 됨)"}
   ]
 }

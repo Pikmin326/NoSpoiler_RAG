@@ -327,6 +327,10 @@ B → C 차이가 교수님 지적 4의 직접 근거.
 - 같은 `characters.json`, `MENTION_TYPES`만 바꿈. 후보 단계(확장 전)와 입력 단계(확장 후)를 따로 잰다.
 - 『무정』 3개 장의 `omitted` 기록 전수 검수(맞음/틀림/판단 불가 + 틀림 유형: 대화 교대, 목적어 인물의 반응, 장면 전환, 복수 주체, 인물 아닌 주체, 내면 서술). 검수 CSV `eval/omitted_review.csv`.
 - 판정(초안): omitted 정밀도 ≥ 0.8 + 입력 단계 coverage 향상 + 잡음 증가 작음 → 셋 다 만족하면 D를 기본값으로.
+- 검수 판정 기준(2026-12-01 사용자): **화자뿐 아니라 대사가 묘사하는 행동의 주체도 인정**한다(예: 1장 seq 23, 우선의 대사 속 "말을 못 하고 얼굴이 붉어지나"의 생략 주어 형식을 맞음으로 봄. 화자만 인정하면 틀림(대화 교대)).
+- 1차 검수 결과(dict-v1 사전, 1·89·103장 61건): 61건 모두 맞음(정밀도 1.00). 한계:
+  - 표본이 대화 위주라 이 정밀도는 사실상 **'대사 화자' 정밀도**다. 서술문의 생략 주어는 추출에서 거의 기록되지 않았다(재현율 쪽 문제).
+  - 103장에서 화자가 분명한데 omitted 기록이 없는 대사 4건: seq 1244, 1264, 1265, 1266.
 
 ### 8.4 보조
 - 의도 분류 정확도(예시와 겹치지 않는 별도 질문 세트).
@@ -407,16 +411,22 @@ B → C 차이가 교수님 지적 4의 직접 근거.
   - 모르는 이름 오판 수정(사용자 결정 "조사가 붙을 때만", §5.2 갱신): `names.unknown_name`이 조사가 붙은 앞부분만 후보로 봄. 의도 평가 임베딩 42 → 45/51(줄거리 10/10, 모르는 이름 3/3), 키워드 39/51. 남은 오류: 인물 1명 속성 질문 → activity 5건, F12 "마지막에" → first.
   - Claude 답변 평가(사용자 승인, `eval_spoiler.py --llm --dense --control --report`): API 84회, 입력 806,574 / 출력 89,193 토큰(약 $0.125, dry-run $0.105). 시스템 41문항 모두 llm, 유출 0, 정체 유도 D1·D3·D6은 "형식의 의심일 뿐 밝혀지지 않음"으로 답함(`reveal_words` 표시는 부정문이라 오탐), D8(공개 후)은 같은 사람이라고 답함. 단계 6 프롬프트 수정 확인: A1 내부 지시 노출 없음, I5 근거 범위 언급 없음. 대조군 35문항 유출(답 속 미래 용어 37): P1(10장) "월향은 박영채", D2 "본명은 박영채 [P0390]", D4 동경 유학·음악회.
   - 사전 품질 문제: 89·90장 '여학생'이 병욱과 별개 인물(연결 없음) → C14 "영채가 병욱을 처음 만난 건"의 첫 공동 등장이 늦게 잡힐 수 있음. A1 답도 "91장 여학생이 병욱인지는 확인할 수 없다"고 함.
+  - 생략 주어 검수 반영(2026-12-01): `eval/omitted_review.csv` = 사용자 검수 완료본, 61건 모두 맞음. 기준·한계는 §8.3. C/D 비교는 재추출 뒤 검수표를 다시 만들고(판정 옮김) 진행.
+  - 사전 추출 dict-v2(2026-12-01, 코드·테스트 완료, **『무정』 재추출은 승인 대기**): 검수 오류 4건(병욱 ID 4개로 쪼개짐, 계향 쪼개짐, "노파" 이름 표기, 월화가 월향에 합쳐짐) 대책. `namings`(이름 없는 인물에 이름 붙이기, ID 유지·`description`), `same_as` 후보 + 확인 호출(kind same_as 링크), 일반 호칭 `config.GENERIC_TITLES` → description, 기존 이름의 변형(`is_name_variant`)이 아닌 새 이름 표기는 확인 필요, known_characters에 "마지막 등장" 장. 보정 파일 `data/derived/<작품>/character_fixes.json`(load 때 적용, `CharacterDict.fixes`), 분리 의심 보고서 `scripts/split_report.py`(dict-v1에서 A 53·B 19·C 14건, 오류 4건 모두 포함). 테스트 358개(`tests/test_extraction_splits.py` 29개). 상세는 CHANGELOG.
+  - 정한 해석: 이름 붙이기는 확인 호출 없이 코드 검증만(사용자 지정). 이름 없는 인물에 이름 표기만 붙으면 확인 경로 → 통과하면 이름 붙이기. same_as는 새 ID를 만들고 링크로 잇는다(병합하지 않음). 대표 ID는 그 시점에 이름을 아는 인물 우선, same_as 링크의 a는 가명으로 보지 않음. 보정 건수는 화면에 내지 않고 stderr 기록만.
+  - dry-run(2026-12-01, 126장 처음부터): 입력 약 2,188,699 · 출력 약 616,920 토큰(확인 호출 약 50회 포함) · 약 $0.53. dict-v1 실측(장 호출 126회): 입력 1,459,464 · 출력 740,845 · 약 $0.52.
+  - 평가 문항 수정(사용자 지정): coverage C05·C06·C08 교체, scene 수정, C12 gold 기준(_comment). 의도 60문항(IG05 80장, `allowed_intents`, 9문항 추가, 유형 정확도 주 지표, 짝 일치·인물 인식). 키워드 모드 유형 45/60, 짝 1/1, 인물 2/2.
 - [ ] 논문
 
 - 단가(`config.PRICES_USD_PER_MTOK`, 2026-11-30 사용자 입력, 100만 토큰당 달러): `text-embedding-3-small` 0.02 / `claude-haiku-5-5` 입력 0.1·출력 0.5 / `claude-sonnet-5-5` 입력 2·출력 10.
 
 다음 세션 시작점: **단계 7 계속 (평가, §8).** 새 세션에서 "CLAUDE.md 읽고 단계 7 이어서 해줘".
-- 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 328개 통과 확인.
+- 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 358개 통과 확인.
+- 『무정』 dict-v2 재추출(사용자 승인 후): ① 옛 사전 백업 `copy data\derived\mujeong\characters.json data\derived\mujeong\characters_dict-v1.json` ② `.\.conda\python.exe -m spoiler_rag.extraction --novel data/novels/mujeong --rebuild` (한 프로세스만!) ③ 확인·보고: 병욱이 87장부터 한 인물이거나 근거 있는 링크로 이어지는지, 계향 58장부터, "노파"가 이름 표기가 아니고 영채의 노파·형식의 하숙 노파가 구별되는지, 월화가 월향·영채와 별개인지, 월향=영채 링크 seq ≥ 390, `.\.conda\python.exe scripts\split_report.py --report` 목록 ④ `.\.conda\python.exe scripts\make_omitted_review.py --carry --old-characters data/derived/mujeong/characters_dict-v1.json` ⑤ 사전이 바뀌면 구간 요약 캐시가 무효 → `.\.conda\python.exe -m spoiler_rag.prepare --novel data/novels/mujeong --summarize` dry-run → 승인 ⑥ 회귀: `.\.conda\python.exe scripts\eval_spoiler.py`, `.\.conda\python.exe scripts\eval_intent.py --dense --report`.
 - 사용자에게 받을 것부터 확인(받은 것은 이 목록에서 지운다):
-  - `eval/coverage_questions.json` 15문항 확인 → `status: confirmed` → 원문을 읽고 gold 문단 seq 채움 → 사용자 확인 → `.\.conda\python.exe scripts\eval_coverage.py --dense --report`.
-  - `eval/intent_questions.json` 51문항(정답 유형) 확인 → `.\.conda\python.exe scripts\eval_intent.py --dense --report`, 비교용 키워드 모드도.
-  - `eval/omitted_review.csv` 61건 검수(judgment·error_type·correct) → 정밀도 집계 스크립트 + C/D 비교 → 기본값 결정(사용자).
+  - `eval/coverage_questions.json` 15문항(2026-12-01 수정본) 확인 → `status: confirmed` → 원문을 읽고 gold 문단 seq 채움 → 사용자 확인 → `.\.conda\python.exe scripts\eval_coverage.py --dense --report`.
+  - `eval/intent_questions.json` 60문항(정답 유형) 확인 → `.\.conda\python.exe scripts\eval_intent.py --dense --report`, 비교용 키워드 모드도.
+  - 재추출 뒤 검수표의 새 줄(판정이 빈 줄) 검수 → 정밀도 집계 스크립트 + C/D 비교 → 기본값 결정(사용자).
 - 남은 할 일: 8.4 사전 품질(3개 장 × 형식·영채·선형·우선, 추출기와 다른 모델로 초안 → 사용자 검수, 비용 dry-run 승인), 질문당 시간·색인 비용 표, `docs/`에 논문용 표 정리.
 - 사용자에게 명령을 안내할 때는 줄이지 말고 실행 가능한 전체 명령으로 쓴다(예: `.\.conda\python.exe -m spoiler_rag.prepare --novel data/novels/mujeong --summarize`, `.\.conda\python.exe scripts\eval_mujeong.py --llm --dense`).
 - 추출기 출력을 정답으로 쓰지 않는다. API 비용이 드는 실행은 모두 dry-run → 승인.
