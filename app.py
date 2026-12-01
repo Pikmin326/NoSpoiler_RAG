@@ -216,7 +216,7 @@ def render_answer(answer: Answer) -> None:
     render_search_info(answer)
 
 
-def question_tab() -> None:
+def question_tab(question: str | None) -> None:
     st.caption(f"**{progress.label}**까지 읽은 내용만 검색하고 답해요.")
     messages = st.container()
     with messages:
@@ -226,7 +226,7 @@ def question_tab() -> None:
             with st.chat_message("assistant"):
                 render_answer(item["answer"])
 
-    if not ss.history:
+    if not ss.history and not question:
         examples = examples_for(load_example_questions(), corpus.series_id, progress, characters)
         if examples:
             st.write("예시 질문")
@@ -238,9 +238,6 @@ def question_tab() -> None:
                     ss.pending = example.question
                     st.rerun()
 
-    question = st.chat_input("읽은 부분에 대해 무엇이든 물어보세요")
-    if not question and ss.pending:
-        question, ss.pending = ss.pending, None
     if not question:
         return
     with messages:
@@ -307,8 +304,14 @@ def timeline_tab() -> None:
 
 
 st.title("Spoiler-safe 소설 도우미")
+# 입력창은 탭 밖(본문 최상위)에서 만들어 화면 아래에 고정한다. 탭 안에 두면 본문 속 입력창(inline)이 되는데,
+# 첫 답변 뒤 다음 질문을 받지 못하는 문제가 있었다(2026-12-01 사용자 보고). 답변은 질문 탭에 쌓인다.
+question = st.chat_input("읽은 부분에 대해 무엇이든 물어보세요")
+if not question and ss.pending:
+    question, ss.pending = ss.pending, None
+
 tab_question, tab_timeline = st.tabs(["💬 질문", "👤 인물 행적"])
 with tab_question:
-    question_tab()
+    question_tab(question)
 with tab_timeline:
     timeline_tab()
