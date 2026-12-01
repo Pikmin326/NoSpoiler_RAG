@@ -230,6 +230,18 @@ flowchart TD
 
 ---
 
+### 3-1. 화면 (`app.py`, `views.py`)
+
+| 화면 | 보여 주는 것 | 데이터 출처 (모두 cutoff 이하) |
+|---|---|---|
+| 사이드바 | 권·장 선택(읽지 않은 장 제목 숨김), 허용 범위, 지금까지 등장한 인물 수, 검색 방식, Claude 토글 | `progress_for`, `character_options(cutoff)` |
+| 질문 탭 · 답변 | 답변, 유형·생성 모드·근거 수·쓴 채널, 경고(질문 중 빠진 채널, Claude 호출 실패) | `Answer` |
+| 질문 탭 · 검색 정보 | 의도(방법·최고 유사도·가까운 예시), 인식한 인물(`display_name`), 모르는 이름 제안과 검색에 쓴 질문, 채널별·종류별 근거 수, 근거 표(ID·위치·종류·채널·인물 표기) | `views.search_info(answer)` |
+| 질문 탭 · 예시 질문 | 작품별 예시 중 `after` 장을 읽었고 미래 이름(`future_terms`)이 없는 것 | `data/example_questions.json`, `views.examples_for` |
+| 인물 행적 탭 | 인물 선택(많이 나온 순, 정체 공개 후 하나로) → 장별 노트(시간순) → 장마다 그 인물이 나온 문단(표기 굵게, type 표시), 정체 공개 안내 | `character_options`, `notes_of`, `paragraphs_of`, `mentions_in`, `identity_links`(seq ≤ cutoff) |
+
+화면은 LLM을 부르지 않습니다(답변 생성 제외). 브라우저로 가는 데이터는 `views.py`가 cutoff로 거른 것뿐입니다.
+
 ## 4. 구간 요약 생성 흐름 (`prepare`의 마지막 단계)
 
 질의 때마다 만드는 것이 아니라 **미리 한 번 만들어 두는** 흐름입니다. 장 요약은 인물 사전 추출(장 순서) 때 이미 만들어졌으므로, 여기서는 10장 구간 요약만 만듭니다. 구간 순서를 지키는 것이 핵심입니다.
@@ -273,7 +285,8 @@ flowchart LR
 
 | 모듈 | 역할 | 쓰는 기술·알고리즘 |
 |---|---|---|
-| `app.py` | 채팅 UI, 읽은 위치 선택, 대화 기록, 근거 표시, 사전 상태 표시 | Streamlit |
+| `app.py` | 사이드바 읽은 위치, 질문 탭(대화, 검색 정보, 근거 원문, 예시 질문), 인물 행적 탭 | Streamlit (`st.tabs`, 기본 위젯) |
+| `views.py` | 화면용 데이터: 검색 정보, 인물 행적(장별 노트 + 등장 문단, 표기 강조), 예시 질문 거르기. 모두 cutoff 이하만 | dataclass, Markdown 이스케이프 |
 | `run_app.bat` | 더블클릭 실행: `prepare` 후 앱 시작 | Windows 배치 파일 |
 | `config.py` | `.env` 로드(API 키, 소설 경로), 작품별 파생 데이터 경로 | 환경 변수 |
 | `models.py` | `Paragraph`, `Chapter`, `Chunk`(근거 공통: 위치, 종류 P/N/S/G, 채널·mention type), `Progress`, `Turn` 자료구조 | dataclass |

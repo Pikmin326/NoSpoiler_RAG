@@ -2,6 +2,38 @@
 
 README 최상단에는 구조적 요점만 적고, 상세한 변경 내용은 이 파일에 적습니다.
 
+## v2 단계 6: 화면 (2026-12-01, `v2` 브랜치)
+
+설계: `CLAUDE.md` §5.4, §7 단계 6.
+
+### `app.py`: 질문 탭 + 인물 행적 탭
+- `st.tabs(["💬 질문", "👤 인물 행적"])`. 사이드바(읽은 위치·허용 범위·사전 상태·검색 방식·Claude 토글)는 그대로이고 두 탭에 함께 적용된다. `layout="wide"`.
+- 질문 탭: 대화는 컨테이너에 그리고 입력창은 탭 안에 둔다(새 답변이 입력창 위에 쌓이도록). 답변 아래 캡션(유형·생성 모드·근거 수·쓴 채널) + 펼침 "검색 정보" + 펼침 "근거 원문".
+- 검색 정보: 질문 의도(방법, 최고 유사도), 인식한 인물(`display_name(id, cutoff)`), 모르는 이름과 제안, 검색에 쓴 질문(모르는 이름 낱말을 뺀 것), 채널별·종류별 근거 수, 가까운 의도 예시 3개, 근거 표(ID·위치·종류·채널·인물 표기). 앱 시작 때부터 꺼진 채널의 사유는 사이드바에만, 질문 중 실패한 경우만 답변 아래에.
+- 인물 행적 탭: `character_options(cutoff)` 선택(이름, 같은 인물로 밝혀진 다른 이름, 등장 문단 수) → 장별 노트 시간순 → 장마다 "이 장에서 나온 문단 N개" 펼침(문단 ID, mention type, 표기 굵게). 정체 공개가 cutoff 이하면 "'계월향'은(는) '영채'와(과) 같은 인물로 밝혀졌어요 (1권 N장)" 안내. LLM 호출 없음. 읽은 위치가 바뀌어도 고른 인물을 기억한다(목록에 남아 있으면).
+- 소설 본문·노트는 Markdown 서식 기호를 이스케이프해 보여 준다(`*`, `$` 등이 서식·수식으로 해석되지 않게).
+- 제목이 없는 장(『무정』)은 사이드바에 "1장"만 보이게(전에는 "1장 · ").
+- `use_container_width` → `width="stretch"`(Streamlit 1.65 경고).
+
+### `spoiler_rag/views.py` 신규
+- `search_info(answer, characters, retrieval_note)` → `SearchInfo`(`EvidenceRow` 목록 포함).
+- `character_timeline(characters, corpus, char_id, cutoff)` → `TimelineChapter`(장, 노트, `TimelineParagraph`(seq, ID, 본문, mentions, `markdown`)) 목록. 노트만 있거나 문단만 있는 장도 넣고, 장 끝이 cutoff를 넘는 장은 한 번 더 막는다.
+- `highlight(text, forms)`(긴 표기 먼저, 겹치지 않게 굵게), `escape_markdown`, `option_label`, `reveal_notes`.
+- `Example`, `load_examples(path)`, `examples_for(examples, series_id, progress, characters)`: `after` 장을 읽었고 `future_terms(cutoff)`가 질문에 없는 것만. 작품이 파일에 없으면 "지금까지 줄거리 요약해 줘" 하나.
+
+### 데이터·기타
+- `data/example_questions.json` 신규: 샘플 소설 8개, 『무정』 S1~S9 10개(`scenario` 번호는 버튼 도움말). "병욱이 나중에 나와?"는 병욱이 나오기 전에는 화면에 안 보인다(예시 질문이 스포일러가 되지 않게).
+- `config.EXAMPLE_QUESTIONS_PATH`.
+- `Answer.question`·`Answer.asked`(검색·생성에 쓴 질문).
+
+### 테스트 (318개, `tests/test_views.py` 18개)
+- 인물 행적이 모든 장 시점에서 cutoff 이하만, 사전 조회와 일치, 장 순서, 정체 공개 전 분리 / 후 묶음과 안내, 표기 강조·이스케이프, 선택지에 미래 이름 없음.
+- 검색 정보의 유형·인물·채널 수·mention type, 모르는 이름 질문의 제안·검색 질문, 공개 전후 인물 표시 이름, 시작 때 꺼진 채널 사유 숨김.
+- 예시 질문이 읽은 위치·미래 이름으로 걸러짐, 예시 파일 전체가 샘플 소설 모든 장 시점에서 미래 이름 없음.
+
+### 확인
+- Streamlit `AppTest`로 앱을 화면 없이 실행(API 키를 비워 호출 없음, 진행도·로그는 임시 경로): 샘플 소설, 『무정』 10장·60장에서 예시 질문과 S1~S9 질문이 예외 없이 동작하고 검색 정보가 채워짐. 『무정』 60장 예시 버튼 8개(S6·"병욱이 나중에 나와?"는 숨김).
+
 ## v2 단계 5: 검색 결합과 답변 (2026-12-01, `v2` 브랜치)
 
 설계: `CLAUDE.md` §5.3, §7 단계 5. 사전 = 후보 집합, 임베딩 = 순위.

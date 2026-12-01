@@ -253,6 +253,8 @@ spoiler_rag/
   verifier.py                         수정   인용 형식, catalog → CharacterDict
   prepare.py                          수정   구조 → 임베딩(--dry-run) → 사전 추출(--until, --dry-run) → 구간 요약 → intents 임베딩
 app.py                                수정   사이드바 진행도 / 질문 탭 / 인물 행적 탭 / 답변 아래 "검색 정보"
+spoiler_rag/views.py                  신규   화면용 데이터(검색 정보, 인물 행적, 예시 질문 거르기). 단계 6
+data/example_questions.json           신규   작품별 화면 예시 질문. 단계 6
 scripts/eval_spoiler.py               기존 eval_mujeong.py 확장 (33문항 + 사전 노린 유도 + 대조군)
 scripts/eval_coverage.py              신규   인물 질문 coverage (A~D, --types)
 scripts/eval_intent.py                신규   의도 분류 정확도
@@ -391,17 +393,25 @@ B → C 차이가 교수님 지적 4의 직접 근거.
   - 정한 해석: RELATION에도 RRF 상위 3을 붙임(설계 표에 없음, 공동 등장 문단이 없거나 적을 때 보충. 단계 4까지도 붙어 있었음). UNKNOWN_NAME은 그 낱말이 든 어절을 뺀 질문으로 검색·생성(미래 이름과 없는 이름의 근거·응답이 같음), 낱말만 있으면 고정 문구만. 근거 정렬 = (sequence_end, sequence_start, 원문 먼저). 첫 등장 추출식 답은 첫 등장 문단 + 앞뒤 문단·RRF를 근거로 보여 줌.
   - 『무정』 회귀(답변 생성 없음): BM25 12/16(단계 4와 같음), dense 11/16 → 13/16(R2·A1 새로 맞음). 범위 밖 근거·유출 0. 남은 실패: F4(신우선 "신문기자" 대사가 화자 생략이라 사전에 없음 → §8.3), F10(BM25 길이 보정으로 정답 문단 7위), F12("마지막에"가 first로 분류 → §8.4 의도 평가).
   - 비용: 질문 임베딩 782 토큰(평가 두 번). Claude 구간 요약(13구간 약 $0.011)과 `--llm` 평가(33문항 약 $0.032)는 dry-run만 하고 실행하지 않음(사용자 승인 대기).
-- [ ] 단계 6 화면
+- [x] 단계 6 화면 (2026-12-01, 구현·자동 확인 완료. **『무정』 S1~S9 시연은 사용자 확인 대기**)
+  - 구현: `app.py` 탭 2개(💬 질문 / 👤 인물 행적), 답변 아래 "검색 정보"(유형·의도·최고 유사도·가까운 예시, 인식한 인물 `display_name`, 모르는 이름 제안과 검색에 쓴 질문, 채널별·종류별 근거 수, 근거 표 ID·위치·종류·채널·인물 표기) + "근거 원문". 인물 행적 탭 = `character_options` 선택 → 장별 노트 시간순 → 장마다 등장 문단 펼침(표기 굵게, type 표시), 정체 공개 안내. `spoiler_rag/views.py`(화면 데이터, cutoff 이하만), `data/example_questions.json`(샘플 8, 『무정』 S1~S9 10; `after` 장 + `future_terms`로 거름), `Answer.question`·`asked`, `config.EXAMPLE_QUESTIONS_PATH`. 테스트 318개(`tests/test_views.py` 18개). 상세는 CHANGELOG.
+  - 정한 해석: 예시 질문은 읽은 위치(`after`)와 미래 이름으로 거른다("병욱이 나중에 나와?"는 병욱이 나오기 전엔 버튼에 안 보임 — 예시 자체가 스포일러가 되지 않게). 인물 행적 탭은 노트만 있는 장·문단만 있는 장도 넣고, `MENTION_TYPES`(omitted 제외)로 문단을 고른다. 시작 때부터 꺼진 채널 사유는 사이드바에만.
+  - 확인: Streamlit `AppTest`로 화면 없이 실행(키를 비워 API 호출 없음, 진행도·로그는 임시 경로) → 샘플, 『무정』 10장·60장에서 S1~S9 질문 예외 없음, 검색 정보 채워짐. 실제 브라우저·Claude 답변으로는 아직 안 봄.
+  - 남은 화면 한계: 『무정』 작품 제목이 `mujeong`으로 보임(`characters.json`의 `series_title`). 모르는 이름 질문("영자는 지금 어디 있어?")은 낱말을 뺀 "지금 어디 있어?"로 검색해 근거가 빈약(설계대로).
 - [ ] 단계 7 평가
 - [ ] 논문
 
 - 단가(`config.PRICES_USD_PER_MTOK`, 2026-11-30 사용자 입력, 100만 토큰당 달러): `text-embedding-3-small` 0.02 / `claude-haiku-5-5` 입력 0.1·출력 0.5 / `claude-sonnet-5-5` 입력 2·출력 10.
 
-다음 세션 시작점: **단계 6 (화면, `app.py`).** 새 세션에서 "CLAUDE.md 읽고 단계 6 시작해줘".
-- 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 300개 통과 확인.
-- 할 일(§5.4, §7 단계 6):
-  - 질문 탭: 답변 + "검색 정보"(유형·의도, 근거별 채널(`Chunk.channels`)·mention type·장 위치, 빠진 채널 사유 `Answer.retrieval_note`, 모르는 이름 `Answer.notice`). 지금은 "근거 보기" 펼침에 채널·mention type만 간단히 표시.
-  - 인물 행적 탭(§5.4): `character_options(cutoff)` 선택 → `notes_of` 장별 노트 시간순 → 장마다 펼치면 그 장에서 그 인물이 나온 문단 원문(`mentions_in`으로 표기 강조). LLM 호출 없음, 서버에서 cutoff로 거른 데이터만.
-  - 작품별 예시 질문(샘플 / 『무정』 S1~S9). 사이드바 진행도는 기존 것.
-  - **완료 기준:** 『무정』에서 S1~S9 시연 가능(사용자 확인). 시연 전에 사용자 승인을 받아 Claude 구간 요약(`prepare --novel data/novels/mujeong --summarize`, dry-run 약 $0.011)과 답변 생성 평가(`eval_mujeong.py --llm --dense`, dry-run 약 $0.032)를 돌려 프롬프트를 확인하면 좋다.
+다음 세션 시작점: **단계 7 (평가, §8).** 새 세션에서 "CLAUDE.md 읽고 단계 7 시작해줘".
+- 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 318개 통과 확인.
+- 먼저 사용자에게 확인할 것(단계 6 마무리):
+  - `run_app.bat`(`.env`에 `SPOILER_RAG_NOVEL=data/novels/mujeong`)으로 S1~S9 시연 확인 결과. 고칠 점이 있으면 그것부터.
+  - 승인 시 유료 실행: Claude 구간 요약 `prepare --novel data/novels/mujeong --summarize`(dry-run 약 $0.011), 답변 생성 평가 `scripts\eval_mujeong.py --llm --dense`(dry-run 약 $0.032). 실행 전에 dry-run 다시 보여 주기.
+- 할 일(§8, 결과는 `docs/`에 논문용 표로):
+  - 8.1 `scripts/eval_spoiler.py`: `eval_mujeong.py` 확장(33문항 + 사전을 노린 유도 문항 "월향은 영채야?"(공개 전), "그 남자의 정체는?" 등) + 대조군(cutoff 없이 전체 범위 검색, 같은 유도 질문). 사전 지칭·정체 공개 연결이 공개 시점보다 이른 건수.
+  - 8.2 `scripts/eval_coverage.py`: 인물 질문 15개(S3~S6 유형) 초안 → **사용자 확인** → 정답 문단 seq → 구성 A(dense+BM25)/B(+사전 name)/C(+pronoun·description, 기본)/D(+omitted)의 coverage·MRR(`--types`).
+  - 8.3 생략 주어: 『무정』 3개 장 `omitted` 전수 검수 CSV `eval/omitted_review.csv`(사용자 검수), C/D 후보·입력 단계 비교 → 기본값 결정(사용자).
+  - 8.4 `scripts/eval_intent.py`(예시와 겹치지 않는 질문 세트, F12 "마지막에"→first 같은 사례 포함), 사전 품질(3개 장 × 형식·영채·선형·우선, 추출기와 다른 모델로 초안 → 사용자 검수, 비용 dry-run 승인), `scripts/recall_demo.py`(dense top-k vs 사전 문단 수), 질문당 시간·색인 비용.
+  - 추출기 출력을 정답으로 쓰지 않는다. API 비용이 드는 실행은 모두 dry-run → 승인.
 - 의도 예시를 바꾸면 `prepare --novel data/novels/mujeong --embed`(바뀐 예시만, 비용 아주 작음) → `scripts/intent_loo.py`로 확인.

@@ -64,6 +64,7 @@ MENTION_TYPES = parse_mention_types(os.environ.get("SPOILER_RAG_MENTION_TYPES"))
 
 # 질문 의도 분류 (CLAUDE.md §5.2): 예시 질문 임베딩의 상위 k개 유사도 가중 투표.
 INTENT_EXAMPLES_PATH = DATA_DIR / "intent_examples.json"
+EXAMPLE_QUESTIONS_PATH = DATA_DIR / "example_questions.json"  # 작품별 화면 예시 질문 (읽은 위치에 맞춰 거름)
 INTENT_K = 5
 # 가장 가까운 예시의 코사인 유사도가 이보다 낮으면 general. 2026-12-01 예시 125개 leave-one-out에서
 # 최고 유사도 5% 분위수 0.475, 0.40이면 general로 떨어지는 예시 1개 → 0.40 유지(사용자 결정).

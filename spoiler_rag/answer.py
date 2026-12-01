@@ -53,6 +53,8 @@ class Answer:
     retrieval_note: str = ""  # 빠진 채널과 그 사유 (예: 키 없음으로 dense 제외)
     route: Route | None = None  # 질문 유형 판별 결과 (인물·의도·모르는 이름)
     notice: str = ""  # 모르는 이름 고정 문구 (text 맨 앞에 붙어 있다)
+    question: str = ""  # 사용자가 물은 질문
+    asked: str = ""  # 검색·생성에 쓴 질문 (모르는 이름이면 그 낱말을 뺀 것)
 
 
 def load_sources(
@@ -328,6 +330,7 @@ class SpoilerSafeRAG:
         if notice:
             answer.notice = notice
             answer.text = f"{notice}\n\n{answer.text}" if answer.evidence else notice
+        answer.question, answer.asked = question, asked
         answer.blocked_ids = [c.chunk_id for c in blocked]
         answer.channels = list(trace.channels)
         answer.retrieval_note = trace.note()
