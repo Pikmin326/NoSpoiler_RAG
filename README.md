@@ -1,14 +1,14 @@
 # Spoiler-safe RAG — 초기 버전
 
-## 이번 변경의 요점 (v2 단계 3: 인물 사전 추출)
+## 이번 변경의 요점 (v2 단계 4: 질문 유형 판별)
 
 상세 내용은 [CHANGELOG.md](CHANGELOG.md), 개편 설계와 진행 상황은 [CLAUDE.md](CLAUDE.md), 데이터 흐름은 [DATA_FLOW.md](DATA_FLOW.md)를 보세요.
 
-- **장 순서 추출기 `extraction.py`**: 장마다 Claude 호출 1회(구조화 출력)로 새 인물, 문단별 mention(이름·대명사·묘사·생략 주어), 장별 인물 노트, 장 요약을 받습니다. 장 k의 입력은 장 k 본문과 k−1장까지의 사전뿐입니다.
-- **코드 검증**: 문단 번호·표기가 본문에 실제로 있는지 확인하고, 위치(seq)는 코드가 계산합니다. 정체 공개는 확인 호출이 "본문에 명시"라고 하고 근거 문장이 본문과 일치할 때만 연결합니다. 노트·요약의 미래 암시 표현과 그 시점의 미래 이름은 버립니다.
-- **장마다 저장, 이어서 하기**: 멈춰도 같은 명령으로 다음 장부터 이어서 합니다. `--recheck`는 API 없이 저장된 결과를 바뀐 규칙으로 다시 검사합니다.
-- **비용이 드는 단계는 플래그로만**: `prepare --extract`(사전), `--summarize`(Claude 요약), `--embed`(임베딩). 플래그가 없으면 예상 토큰·비용만 보여 줍니다.
-- **『무정』 사전 완성**: 126장, 인물 115명, mention 3,712개, 정체 공개 1건(계월향 → 박영채). 비용 약 $0.69(시험·중복 실행 포함).
+- **질문 유형 = 인물 수 × 의도**: 질문 속 인물(사전 이름 인식, 읽은 위치까지 알려진 이름만)과 의도(처음 / 행적 / 줄거리 / 그 외)로 7가지 유형을 정합니다. 질의 때 LLM은 부르지 않습니다.
+- **의도는 예시 질문 임베딩으로**: `data/intent_examples.json`의 예시 125개를 Chroma 컬렉션 `intents`에 두고, 이름을 `{인물}`로 바꾼 질문과 인물 수가 같은 예시 중 가까운 5개의 투표로 정합니다. 임베딩을 못 쓰면 키워드 규칙으로 대신합니다.
+- **모르는 이름 제안**: 본문에 없는 낱말이 아는 이름과 자모 2개 이내로 다르면 이름을 제안합니다("영자" → "영채"). 아직 안 나온 이름과 없는 이름은 같은 결과가 됩니다.
+- **일반 호칭은 인물로 인식하지 않음**: "할머니", "선생님", "배가 고파"의 "배" 등.
+- **점검 도구**: `scripts/intent_loo.py`(예시 leave-one-out, API 없음).
 
 ---
 
@@ -73,12 +73,14 @@ spoiler_rag/
   embeddings.py            임베딩 모델: OpenAIEmbedder(100개 배치, 지수 백오프), FakeEmbedder(테스트용)
   index.py                 문단 임베딩 인덱스(Chroma) + 문단 BM25 인덱스 (둘 다 pre-filter)
   retriever.py             채널(dense·bm25) RRF 하이브리드 검색, 인물 사전 조회, 첫 등장, 줄거리 타임라인
-  router.py                규칙 기반 질문 유형 분류 (요약/인물/관계/첫 등장/사실)
+  names.py                 질문 속 이름 인식, 모르는 이름 제안(자모 편집거리)
+  intents.py               의도 분류(예시 질문 임베딩, Chroma intents 컬렉션, 키워드 대체)
+  router.py                인물 수 × 의도 → 7유형(UNKNOWN_NAME/FIRST/RELATION/CHAR_ACTIVITY/CHAR_DETAIL/SUMMARY/FACT)
   firewall.py              진행도 경계를 강제하는 단일 지점
   llm.py                   Claude 답변 생성 (claude-haiku-5-5)
   summaries.py             장 요약·권 요약 생성(장 순서, 시점 제한 입력), 캐시, 조회기
   build_summaries.py       위 파생 데이터 (재)생성 명령
-  prepare.py               소설 준비 명령: 구조 확인 + 임베딩 + 요약 생성
+  prepare.py               소설 준비 명령: 구조 확인 + 임베딩(문단·의도 예시) + 사전 추출 + 요약 생성
   verifier.py              출력 검증
   pipeline.py              전체 질의 흐름
   store.py                 진행도 저장소, 질의 로그(data/logs/queries.jsonl)
@@ -86,10 +88,12 @@ spoiler_rag/
 data/
   sample_novel.txt         테스트용 자작 소설 (2권 8장, 저작권 문제 없음)
   sample_characters.json   샘플 소설의 손으로 만든 정답 인물 사전 (테스트·기본 사전)
+  intent_examples.json     의도 분류 예시 질문 (바꾸면 prepare --embed)
   derived/<소설 파일 이름>/  characters.json(자동 추출 인물 사전, 단계 3), summaries.json(요약 캐시), chroma/(문단 임베딩 인덱스), source_preview.txt(PDF·폴더를 합친 본문) — 재생성 가능, 커밋 제외
 tests/test_spoiler_safety.py      검색·firewall·검증·메모리 격리
 tests/test_dense.py               Chroma pre-filter, 바뀐 문단만 갱신, 재시도, 키 없을 때 BM25 단독 대체
 tests/test_characters.py          인물 사전: 이름을 알게 되는 위치, 정체 공개 전후, type 필터, 공동 등장 창, 이름 인식
+tests/test_router.py              질문 유형 판별: 결정 순서표, 자리표시, 모르는 이름, 의도 분류(FakeEmbedder)
 tests/test_derived.py             요약의 생성 범위, 캐시 무효화, 검증 실패 처리
 tests/test_sources.py             PDF·나뉜 파일 입력
 tests/test_mujeong_eval.py        『무정』 질문 세트 회귀 평가 (data/novels/mujeong/ 이 있을 때만, 약 40초)

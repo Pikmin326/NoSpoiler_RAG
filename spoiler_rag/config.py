@@ -62,6 +62,16 @@ def parse_mention_types(value: str | None) -> tuple[str, ...]:
 
 MENTION_TYPES = parse_mention_types(os.environ.get("SPOILER_RAG_MENTION_TYPES"))
 
+# 질문 의도 분류 (CLAUDE.md §5.2): 예시 질문 임베딩의 상위 k개 유사도 가중 투표.
+INTENT_EXAMPLES_PATH = DATA_DIR / "intent_examples.json"
+INTENT_K = 5
+# 가장 가까운 예시의 코사인 유사도가 이보다 낮으면 general. 2026-12-01 예시 125개 leave-one-out에서
+# 최고 유사도 5% 분위수 0.475, 0.40이면 general로 떨어지는 예시 1개 → 0.40 유지(사용자 결정).
+INTENT_MIN_SIM = 0.4
+# 투표 가중치 = 유사도 ** INTENT_VOTE_POWER. 아주 가까운 예시 하나(0.9)가 어중간한 예시 여럿(0.6대)에
+# 지지 않게 한다(2026-12-01 leave-one-out: 선형 102/125 → 8제곱 105/125, 사용자 결정).
+INTENT_VOTE_POWER = 8
+
 # 100만 토큰당 달러 단가. 최신 가격표를 보고 직접 채운다(값을 지어내지 않는다).
 # None이면 --dry-run이 토큰 수만 보여 주고 비용은 "단가 미입력"으로 표시한다.
 PRICES_USD_PER_MTOK: dict[str, dict[str, float | None]] = {

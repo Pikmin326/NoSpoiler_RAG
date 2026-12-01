@@ -2,7 +2,7 @@
 
     python -m spoiler_rag.prepare                                  # .env의 SPOILER_RAG_NOVEL(기본: 샘플 소설)
     python -m spoiler_rag.prepare --dry-run                        # API를 부르지 않고 예상 토큰·비용만 출력
-    python -m spoiler_rag.prepare --embed                          # 문단 임베딩 인덱스(Chroma) 생성 (OpenAI, 비용 발생)
+    python -m spoiler_rag.prepare --embed                          # 문단·의도 예시 임베딩(Chroma) 생성 (OpenAI, 비용 발생)
     python -m spoiler_rag.prepare --extract --until 5              # 인물 사전을 앞 5개 장까지 추출 (Claude, 비용 발생)
     python -m spoiler_rag.prepare --summarize                      # 요약을 Claude로 생성 (비용 발생, 없으면 추출식)
     python -m spoiler_rag.prepare --novel data/novels/내소설.txt    # 다른 소설
@@ -22,13 +22,23 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from .build_summaries import build_summaries
-from .config import DEFAULT_EMBEDDING_MODEL, MANUAL_CHARACTERS, PATHS, USAGE_LOG_PATH, NovelPaths, paths_for
+from .config import (
+    DEFAULT_EMBEDDING_MODEL,
+    INTENT_EXAMPLES_PATH,
+    MANUAL_CHARACTERS,
+    PATHS,
+    USAGE_LOG_PATH,
+    NovelPaths,
+    paths_for,
+)
 from .corpus import Corpus, load_novel, paragraph_chunks
 from .embeddings import try_create_openai_embedder
 from .extraction import extract_characters
 from .index import DenseIndex, UnsafeIndexPathError, check_index_path
+from .intents import INTENTS, IntentIndex, load_examples
 from .llm import DEFAULT_MODEL
 from .sources import load_source
 from .summaries import ExtractiveSummarizer, Summarizer, try_create_summarizer
@@ -127,6 +137,54 @@ def embed_corpus(corpus: Corpus, paths: NovelPaths, model: str, run: bool, dry_r
     return True
 
 
+def embed_intents(paths: NovelPaths, model: str, run: bool, dry_run: bool, examples_path=INTENT_EXAMPLES_PATH) -> bool:
+    """의도 예시 질문을 같은 Chroma 디렉터리의 컬렉션 `intents`에 넣는다(§5.2). 바뀐 예시만 계산한다. 최신이면 True."""
+    if not Path(examples_path).exists():
+        print(f"[의도 예시] 파일이 없어 건너뜁니다: {examples_path} (의도 분류는 키워드 규칙)")
+        return False
+    examples = load_examples(examples_path)
+    path = paths.chroma_dir
+    try:
+        check_index_path(path)
+    except UnsafeIndexPathError as exc:
+        print(f"[의도 예시] 건너뜀: {exc}")
+        return False
+    index = IntentIndex(path, model) if path.exists() or (run and not dry_run) else None
+    if index is not None and not dry_run:
+        fixed = index.update_metadata(examples)  # 인물 수 메타데이터만 채운다(벡터 그대로, API 호출 없음)
+        if fixed:
+            print(f"[의도 예시] 메타데이터 갱신 {fixed}개 (인물 수, 재임베딩 없음)")
+    todo = examples if index is None else index.missing(examples)
+    stale = [] if index is None else index.stale(examples)
+    counts = " · ".join(f"{i} {sum(e.intent == i for e in examples)}" for i in INTENTS)
+    print(f"[의도 예시] {model} · 예시 {len(examples)}개({counts}) · 새로 계산 {len(todo)}개 · 지울 것 {len(stale)}개")
+    if not todo and not stale:
+        print("  의도 예시 임베딩이 최신입니다.")
+        return True
+    tokens = estimate_tokens(e.text for e in todo)
+    print(f"  예상: {sum(len(e.text) for e in todo):,}자 → 약 {tokens:,} 토큰 · {describe_cost(model, tokens)}")
+    if dry_run:
+        print("  --dry-run: API를 호출하지 않았습니다.")
+        return False
+    if not run:
+        print("  `--embed`를 붙이면 만듭니다. 그동안 의도 분류는 키워드 규칙을 씁니다.")
+        return False
+    embedder, reason = try_create_openai_embedder(model, usage=UsageLogger(USAGE_LOG_PATH), task="embedding:intents")
+    if embedder is None:
+        print(f"[건너뜀] 의도 예시를 임베딩할 수 없습니다: {reason}")
+        return False
+    try:
+        done = index.sync(examples, embedder)
+    except Exception as exc:
+        print(f"[중단] 임베딩 API 오류({exc.__class__.__name__}): {exc}")
+        return False
+    print(
+        f"의도 예시 임베딩 완료: {done}개 계산 · {len(stale)}개 삭제 · 실제 {embedder.total_tokens:,} 토큰 · "
+        f"{describe_cost(model, embedder.total_tokens)}"
+    )
+    return True
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(description="소설 준비: 구조 인식 + 문단 임베딩 + 요약 생성")
@@ -154,6 +212,7 @@ def main() -> None:
 
     # 1) 문단 임베딩 (Chroma)
     embed_corpus(corpus, paths, args.embedding_model, args.embed, args.dry_run, args.rebuild)
+    embed_intents(paths, args.embedding_model, args.embed, args.dry_run)
     print()
 
     # 2) 인물 사전: 손으로 만든 사전을 지정했으면 그것, 아니면 장 순서 자동 추출

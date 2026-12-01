@@ -168,9 +168,11 @@ display_name(id, cutoff), future_terms(cutoff), cluster(id, cutoff)
 
 **의도 분류:**
 - 의도 4가지: `first`(처음·첫 만남) / `activity`(행적·정리) / `summary`(줄거리) / `general`(그 외).
-- `data/intent_examples.json`: 의도별 예시 질문 20~30개. 인물 이름은 `{인물}`, `{인물1}`·`{인물2}` 자리표시로 쓴다. **초안을 만든 뒤 사용자 확인을 받는다.** 평가 질문과 겹치지 않게 한다.
+- `data/intent_examples.json`: 의도별 예시 질문 25~35개(2026-12-01 사용자 결정, 처음엔 20~30개). 인물 이름은 `{인물}`, `{인물1}`·`{인물2}` 자리표시로 쓴다. **초안을 만든 뒤 사용자 확인을 받는다.** 평가 질문과 겹치지 않게 한다.
 - 예시를 문단과 같은 임베딩 모델로 벡터화해 Chroma의 **별도 컬렉션 `intents`**에 둔다(소설 문단 컬렉션과 섞지 않음).
-- 질문이 오면 인식된 이름을 자리표시로 바꾼 문장을 임베딩 → 가장 가까운 k개(초깃값 5)의 유사도 가중 투표 → 최고 유사도가 기준값(`INTENT_MIN_SIM`, 초깃값은 예시로 조정) 미만이면 `general`.
+- 질문이 오면 인식된 이름을 자리표시로 바꾼 문장을 임베딩 → **인물 수(0/1/2명 이상)가 같은 예시 중** 가장 가까운 k개(5)의 유사도 가중 투표(가중치 = 유사도⁸, `INTENT_VOTE_POWER`) → 최고 유사도가 기준값(`INTENT_MIN_SIM` = 0.40) 미만이면 `general`. 인물 수로 나누기·8제곱·0.40은 2026-12-01 leave-one-out(`scripts/intent_loo.py`) 뒤 사용자 결정: 모든 예시와 비교하면 인물 없는 질문("그 집 주인은 누구였지?")이 "{인물}가 누구였더라?"(activity)에 끌려 SUMMARY로 갔고, 선형 합산은 아주 가까운 예시 하나(0.9)가 어중간한 예시 넷(0.6대)에 졌다.
+- 일반 호칭(선생·언니·할머니·노파 등)과 한 글자 표기는 질문의 이름 인식에서 뺀다(`characters.GENERIC_FORMS`). 『무정』 사전에 이름 표기로 들어 있다.
+- 임베딩을 못 쓰면(키·예시 임베딩 없음, 질의 중 API 오류) 키워드 규칙(`KeywordIntentClassifier`)으로 대신하고 사유를 남긴다.
 - 내용 검색에는 원래 질문 임베딩을 쓴다. 질문 임베딩은 메모리 캐시.
 
 **모르는 이름:** 질문 낱말(조사 제거, 2자 이상) 중 cutoff 이하 본문 어휘에 없고, cutoff 이하 인물 이름과 자모 편집거리 ≤ 2인 낱말이 있으면 `UNKNOWN_NAME`. 이름과 닮지 않은 낱말은 무시.
@@ -182,10 +184,13 @@ display_name(id, cutoff), future_terms(cutoff), cluster(id, cutoff)
 | 1 | 인물 0명 + 모르는 이름 | UNKNOWN_NAME |
 | 2 | 인물 ≥1 + 의도 `first` | FIRST |
 | 3 | 인물 ≥2 | RELATION |
-| 4 | 인물 1 + 의도 `activity` | CHAR_ACTIVITY |
+| 4 | 인물 1 + 의도 `activity` 또는 `summary` | CHAR_ACTIVITY |
 | 5 | 인물 ≥1 | CHAR_DETAIL |
-| 6 | 인물 0 + 의도 `summary` | SUMMARY |
+| 6 | 인물 0 + 의도 `summary` 또는 `activity` | SUMMARY |
 | 7 | 그 외 | FACT |
+
+- 4·6번에서 `summary`·`activity`를 함께 받는 이유(2026-12-01 사용자 결정): "영채 이야기 요약해 줘"는 `summary`에, "지금까지 일어난 일 순서대로"는 `activity`에 가깝게 분류될 수 있다. 인물 수가 둘을 가른다.
+- "{인물}가 누구였더라?", "{인물}이 어떤 사람이었지?", "{인물}에 대해 알려 줘"는 **`activity`(인물 행적)**로 보낸다(2026-12-01 사용자 결정: 다시 읽는 독자에게 필요한 것은 행적). 성격·직업·나이처럼 특정 속성을 묻는 질문은 `general`(인물 세부).
 
 ### 5.3 검색과 근거 구성 (`index.py`, `retriever.py`, `answer.py`)
 
@@ -374,7 +379,13 @@ B → C 차이가 교수님 지적 4의 직접 근거.
   - 알려진 품질 문제(§8.4 사전 품질 평가에서 검수): 대명사 연결 오류 예 seq 1068 "자기"를 영채로 기록(문맥상 병욱일 가능성). 박진사·박응진(영채 아버지)이 별개 인물(늦게 연결되는 쪽 오류, 규칙상 허용). "할머니"처럼 일반 호칭이 name으로 들어간 경우가 있어 이름 인식·`future_terms`에 영향 가능. 이름 인식은 "형식"·"우선" 오인식 한계 그대로.
   - 『무정』 회귀 평가(BM25, 사전 사용): 유출 0, 근거 적중 12/16(변화 없음).
   - 운영 주의: 추출은 같은 `characters.json`을 장마다 덮어쓰므로 **두 프로세스를 동시에 돌리지 않는다**(2026-12-01 실제로 겹쳐 비용 중복).
-- [ ] 단계 4 질문 유형 판별
+- [x] 단계 4 질문 유형 판별 (2026-12-01)
+  - 구현: `names.py` `NameResolver`(이름 인식 `CharacterDict.recognize_spans`, 일반 호칭·한 글자 표기 제외, 모르는 이름 = 본문 어휘에 없고 cutoff 이하 이름과 자모 거리 1~2 → 제안), `intents.py`(`to_placeholders`, `IntentIndex` Chroma `intents`, `EmbeddingIntentClassifier`, `KeywordIntentClassifier` 대체, `build_intent_classifier`), `router.py`(`QueryType` 7유형, `decide`, `QueryRouter.route` → `Route`), `pipeline.py` 연결(유형별 근거는 단계 5까지 기존 분기에 대응, 답변·로그에 의도 기록), `prepare --embed`가 의도 예시도 임베딩, `scripts/intent_loo.py`. 테스트 266개(`tests/test_router.py` 85개). 상세는 CHANGELOG.
+  - 사용자 결정(2026-12-01): 결정표 4·6번에 activity·summary 함께, "누구였더라"류는 activity, 예시 25~35개, 같은 인물 수 비교, 유사도⁸, `INTENT_MIN_SIM` 0.40.
+  - `data/intent_examples.json` 125개(first 27 · activity 34 · summary 29 · general 35) 사용자 확인, 『무정』 Chroma `intents`에 임베딩(2,807 토큰, 약 $0.0001).
+  - leave-one-out: 의도·유형 105/125. first 27/27, activity 32/34, summary 29/29, general 17/35. 남은 혼동은 인물 1명 general(성격·나이·이유) → activity 13개("{인물}는 어떻게 됐어?", "{인물}가 누구였더라?"에 끌림) → 예시는 두고 단계 5에서 CHAR_ACTIVITY 근거에 RRF 상위 문단도 넣어 보완(사용자 결정). 인물 0명의 미래 질문("이 이야기 끝에 가면 어떻게 돼?")은 summary → SUMMARY(cutoff 이하 요약만 쓰므로 유출은 없음).
+  - 『무정』 확인: "영자"→영채, "형석"→형식 제안, "할머니"·"선생님"·"배가 고파"는 인물 아님, "병욱"(60장)은 인식·제안 없음. 알려진 한계: 부사 "우선"은 신우선으로 인식.
+  - 사전 품질 문제 발견(§8.4에서 검수): 월향(C043)에 "월화" 표기 30개가 섞임(원작에서 월화는 영채의 선배 기생으로 다른 인물인데 추출이 한 인물로 합침). 정체 공개(seq 390) 뒤 "월화" 질문이 영채로 묶임.
 - [ ] 단계 5 검색 결합과 답변
 - [ ] 단계 6 화면
 - [ ] 단계 7 평가
@@ -382,11 +393,12 @@ B → C 차이가 교수님 지적 4의 직접 근거.
 
 - 단가(`config.PRICES_USD_PER_MTOK`, 2026-11-30 사용자 입력, 100만 토큰당 달러): `text-embedding-3-small` 0.02 / `claude-haiku-5-5` 입력 0.1·출력 0.5 / `claude-sonnet-5-5` 입력 2·출력 10.
 
-다음 세션 시작점: **단계 4 (질문 유형 판별, `names.py`·`intents.py`·`router.py`).** 새 세션에서 "CLAUDE.md 읽고 단계 4 시작해줘".
-- 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 181개 통과 확인.
-- 할 일(§5.2, §7 단계 4):
-  - `names.py`: 이름 인식(`CharacterDict.recognize` 활용), 모르는 이름 판정(질문 낱말 중 cutoff 이하 본문 어휘에 없고 cutoff 이하 인물 이름과 자모 편집거리 ≤ 2) + 제안(cutoff 이하 이름만).
-  - `intents.py`: 의도 4가지(first/activity/summary/general). `data/intent_examples.json` 초안(의도별 20~30개, `{인물}`·`{인물1}`·`{인물2}` 자리표시, 평가 질문과 겹치지 않게) → **사용자 확인** → 임베딩해 Chroma 별도 컬렉션 `intents`(비용은 아주 작지만 dry-run 보여 주고 승인). 인식된 이름을 자리표시로 바꿔 임베딩 → 상위 k=5 유사도 가중 투표, 최고 유사도 < `INTENT_MIN_SIM`이면 general. 질문 임베딩 메모리 캐시.
-  - `router.py`: 인물 수 × 의도 → 7유형(§5.2 결정 순서표).
-  - 테스트(FakeEmbedder): 결정 순서표, 자리표시 치환, 기준값 미만 → general, 이름 인식이 cutoff 이하만, 모르는 이름 제안이 cutoff 이하 이름만. 『무정』 사전이 생겼으므로 "형식"·"우선"·"할머니" 같은 일반 낱말 이름 오인식을 실제 사전으로 확인.
-- 단계 5 이후로 미룬 것: 장 요약을 사전 추출 결과(`chapter_summaries`)로 바꾸고 10장 구간 요약 `G`(summaries.py). 근거 같은 장 ±1문단, 채널 출처 기록.
+다음 세션 시작점: **단계 5 (검색 결합과 답변, `retriever.py` dict 채널·`answer.py`·`prompts.py`).** 새 세션에서 "CLAUDE.md 읽고 단계 5 시작해줘".
+- 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 266개 통과 확인.
+- 할 일(§5.3, §7 단계 5):
+  - `retriever.py` dict 채널: 사전 후보 문단(`paragraphs_of`/`co_paragraphs`, cutoff·`MENTION_TYPES`)의 벡터를 `DenseIndex.vectors`로 꺼내 질문 임베딩과 코사인 순위. 임베딩이 없으면 BM25 점수나 seq 순으로 대체. 근거마다 채널 출처·mention type 기록.
+  - `answer.py`(pipeline.py 대체): `QueryRouter.route` 결과로 유형별 근거(§5.3 표). **CHAR_ACTIVITY에는 노트 전부 + 사전 후보 상위 N에 더해 RRF 상위 몇 문단도 넣는다**(단계 4 사용자 결정: 속성 질문이 activity로 잘못 가도 답할 수 있게). UNKNOWN_NAME은 고정 문구 + 제안 + 그 낱말을 뺀 질문으로 FACT. 근거 같은 장 ±1문단, seq 순 정렬.
+  - `prompts.py`(§5.3 프롬프트), 인용 ID `P/N/S/G`, verifier `CITATION` 정규식. 노트·요약을 위치가 있는 근거(`N####`, `S####`)로.
+  - 장 요약을 사전 추출 결과(`chapter_summaries`)로 바꾸고 10장 구간 요약 `G`(summaries.py).
+  - 테스트: dict 채널 pre-filter, RELATION 교집합, FIRST 최소 seq, 미래 이름과 없는 이름의 응답 동일, 근거 seq 정렬.
+- 의도 예시를 바꾸면 `prepare --novel data/novels/mujeong --embed`(바뀐 예시만, 비용 아주 작음) → `scripts/intent_loo.py`로 확인.

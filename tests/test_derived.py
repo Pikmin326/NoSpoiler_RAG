@@ -288,7 +288,7 @@ def test_character_question_uses_dictionary_paragraphs_within_progress():
     rag = SpoilerSafeRAG.build(NOVEL_PATH, CHARACTERS_PATH, generator=gen)
     early = rag.progress_for(1, 2)
     answer = rag.ask("리안은 지금까지 어떤 일을 겪었어?", early)
-    assert answer.query_type is QueryType.CHARACTER
+    assert answer.query_type is QueryType.CHAR_ACTIVITY
     assert all(c.content_type == "raw_chunk" for c in answer.evidence)  # 인물 스냅샷은 없다
     lian = set(rag.characters.paragraphs_of(["C001"], early.current_sequence))
     assert lian and {c.sequence_end for c in answer.evidence} & lian

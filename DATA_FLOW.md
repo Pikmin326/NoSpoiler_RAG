@@ -156,13 +156,16 @@ flowchart TD
     UI -->|"progress_for<br/>장의 마지막 문단 sequence"| CUT(["cutoff"])
     U --> ENT["characters.recognize<br/>질문 속 인물을 cutoff 시점 기준으로 인식"]
     CUT --> ENT
-    ENT --> RT["router.route<br/>규칙 기반 질문 유형 분류"]
+    ENT --> PH["intents.to_placeholders<br/>이름 → {인물}"]
+    PH --> IC["intents 의도 분류<br/>같은 인물 수 예시 중 상위 5개 투표<br/>(임베딩 없으면 키워드 규칙)"]
+    IC --> RT["router.QueryRouter<br/>인물 수 × 의도 → 7유형"]
+    ENT --> RT
 
     RT -->|"SUMMARY"| S1["DerivedIndex.summary_context<br/>장 요약 + 최근 원문 2개"]
-    RT -->|"CHARACTER"| S2["by_characters (사전 등장 문단)<br/>+ hybrid"]
+    RT -->|"CHAR_DETAIL / CHAR_ACTIVITY"| S2["by_characters (사전 등장 문단)<br/>+ hybrid"]
     RT -->|"RELATION"| S3["두 인물의 공동 등장 문단 (±1)<br/>+ hybrid"]
-    RT -->|"FIRST_APPEARANCE"| S4["first_appearance 사전 조회<br/>+ hybrid"]
-    RT -->|"FACT"| S5["hybrid 검색"]
+    RT -->|"FIRST"| S4["first_appearance 사전 조회<br/>+ hybrid"]
+    RT -->|"FACT / UNKNOWN_NAME"| S5["hybrid 검색"]
 
     S5 --> HY
     subgraph HY["retriever.hybrid"]
@@ -198,7 +201,7 @@ flowchart TD
 |---|---|---|---|
 | 읽은 위치 → cutoff | `app.py`, `pipeline.progress_for`, `store.ProgressStore` | 사이드바에서 고른 "N권 M장까지 읽음"을 그 장의 **마지막 문단 sequence**(`cutoff`)로 바꾸고 JSON에 저장합니다. 읽지 않은 권·장의 제목은 화면에서 숨깁니다. | 이후 모든 단계가 이 정수 하나만 받으면 되므로 경계 로직이 한 곳에 모입니다. 장 제목도 스포일러일 수 있어 UI에서부터 숨깁니다. |
 | 인물 인식 | `characters.recognize` | 질문에 나온 이름 중 **cutoff 시점에 알려진 것만** 인물로 인식합니다. 긴 표기부터 맞추고, 낱말 시작에서 시작해 뒤에 조사·호칭만 붙은 경우만 받습니다("세라믹"의 "세라"는 제외). 정체가 공개된 인물은 대표 ID 하나로 바뀝니다. | 정체 공개 전에는 "회색 기사"를 카이든으로 확장하지 않습니다. 사용자가 미래의 이름을 직접 써도 인식되지 않아, 답변이 "그 이름을 안다"는 방향으로 흐르지 않습니다. |
-| 질문 유형 분류 | `router.route` | 키워드 규칙으로 줄거리 요약 / 인물 / 관계 / 첫 등장 / 사실 질문으로 나눕니다. | 질문마다 필요한 근거가 다릅니다("줄거리"에는 요약, "관계"에는 두 인물이 함께 나온 문단). LLM으로 분류하면 질문 내용이 한 번 더 모델에 나가고 비용이 듭니다. 규칙이면 결정적이고 테스트하기 쉽습니다. 한계는 표현이 규칙에서 벗어나면 `FACT`로 떨어진다는 점입니다. |
+| 질문 유형 분류 | `router.QueryRouter` (`names.py`, `intents.py`) | 질문 속 인물 수(사전 이름 인식)와 의도(예시 질문 임베딩: 처음 / 행적 / 줄거리 / 그 외)로 7유형을 정합니다. 이름은 `{인물}`로 바꾼 뒤 인물 수가 같은 예시 중 가까운 5개의 유사도⁸ 투표로 의도를 정하고, 인물이 없는데 아는 이름과 닮은 낱말이 있으면 `UNKNOWN_NAME`(이름 제안). | 질문마다 필요한 근거가 다릅니다("줄거리"에는 요약, "관계"에는 두 인물이 함께 나온 문단). LLM으로 분류하면 질문 내용이 한 번 더 모델에 나가고 비용이 듭니다. 키워드 규칙은 표현이 조금만 달라도 놓쳐서 예시 임베딩을 씁니다. 이름을 자리표시로 바꿔 특정 인물이 아니라 질문의 형태로 비교합니다. 임베딩을 못 쓰면 키워드 규칙으로 대신합니다. |
 | 요약 검색 | `DerivedIndex.summary_context` | cutoff 이하의 장 요약을 순서대로 가져오고, 장 요약이 많아지면 끝난 권은 권 요약으로 대체합니다. 아직 반영되지 않은 가장 최근 원문 2개를 덧붙입니다. | 긴 작품에서 원문 chunk를 고르게 뽑는 방식은 품질이 떨어집니다. 미리 만든 요약을 쓰면 입력이 짧아지고 사건 순서가 보존됩니다. |
 | 인물 검색 | `retriever.by_characters` | 인물 사전에서 그 인물(정체가 공개됐으면 묶어서)이 나온 문단을 서술 순서로 가져옵니다. 대명사·묘사로만 나온 문단도 포함됩니다. 많으면 고르게 8개(단계 5에서 질문 임베딩 유사도 순으로 바뀜). | top-k 검색은 인물 관련 문단을 일부만 가져옵니다. 사전은 후보를 누락 없이 주고, 이름 없이 "그"로만 나온 문단도 잡습니다. |
 | 관계·첫 등장 | `retriever.by_characters(together=True)`, `first_appearance` | 두 인물의 **공동 등장 문단**(같은 문단 또는 ±1), 또는 인물이 **처음** 나온 문단(두 명이면 처음 함께 나온 문단)을 사전에서 찾습니다. | 이런 질문은 의미 검색보다 구조화 조회가 정확합니다. 첫 등장은 LLM 없이도 "1권 2장에서 처음 언급돼요."라고 바로 답할 수 있습니다. |
@@ -272,7 +275,9 @@ flowchart LR
 | `embeddings.py` | OpenAI 임베더(배치·재시도), 테스트용 가짜 임베더 | OpenAI `text-embedding-3-small`, 지수 백오프 재시도 |
 | `index.py` | 문단 임베딩 인덱스(Chroma), BM25 인덱스, pre-filter | Chroma `where` 필터, `text_hash` 무효화, BM25, 이분 탐색 |
 | `retriever.py` | 채널 하이브리드 검색, 인물 사전 조회, 첫 등장, 최근 장면 | RRF(k=60), 인물 가산점, 채널 대체 |
-| `router.py` | 질문 유형 분류 | 키워드 규칙 |
+| `names.py` | 질문 속 이름 인식, 모르는 이름 제안 | 최장 일치, 자모 편집거리, 시점별 본문 어휘 |
+| `intents.py` | 질문 의도 분류 | 예시 질문 임베딩 k-NN(Chroma `intents`), 유사도 가중 투표, 키워드 대체 |
+| `router.py` | 질문 유형 판별 | 인물 수 × 의도 결정표 |
 | `firewall.py` | 진행도 경계 강제의 단일 지점 | 메타데이터 검사, 중복 제거 |
 | `summaries.py` | 장·권 요약 생성·캐시·조회 | 시점별 순차 생성, 계층적 요약, 누적 해시 |
 | `build_summaries.py` | 위 생성의 실행 명령 | CLI, 이어서 하기 |
@@ -293,7 +298,7 @@ flowchart LR
 |---|---|---|
 | cutoff | 17 | 30 |
 | 인물 인식 | "회색 기사"(C005)만 인식됩니다. 카이든(C006)과의 연결은 공개 seq가 25라 cutoff 17보다 커서 **아직 없는 것**으로 취급됩니다. | 연결(25 ≤ 30)이 살아 있어 회색 기사와 카이든이 한 사람으로 묶이고, 대표 ID 카이든으로 인식됩니다. |
-| 질문 유형 | 인물 | 인물 |
+| 질문 유형 | 인물 1명 + 의도 general → CHAR_DETAIL | 인물 1명(대표 ID 카이든) + 의도 general → CHAR_DETAIL |
 | 검색 | 사전에서 회색 기사가 나온 1권 문단들(이름뿐 아니라 대명사 "그"·묘사 "회색 갑옷을 입은 기사"로 나온 곳도 기록됨) | 회색 기사·하벨의 아들·카이든으로 나온 문단 전부(1권 포함) |
 | firewall | 2권 chunk는 `sequence_end > 17`이라 후보에 오른 적도 없고, 올랐더라도 차단됩니다. | 통과 |
 | 검증 | "카이든"이 답변에 나오면 **미래 이름으로 걸러져 재생성**됩니다. | 허용 |

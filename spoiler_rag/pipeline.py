@@ -20,7 +20,9 @@ from .index import DenseSource
 from .llm import Generator
 from .models import Chunk, Progress, Turn
 from .retriever import RetrievalTrace, SpoilerSafeRetriever
-from .router import QueryType, route
+from .intents import IntentClassifier, build_intent_classifier
+from .names import NameResolver
+from .router import QueryRouter, QueryType, Route
 from .store import QueryLogger
 from .summaries import DerivedIndex, build_in_memory
 from .verifier import Verification, verify
@@ -40,6 +42,7 @@ class Answer:
     note: str = ""
     channels: list[str] = field(default_factory=list)  # 하이브리드 검색에 실제로 쓴 채널
     retrieval_note: str = ""  # 빠진 채널과 그 사유 (예: 키 없음으로 dense 제외)
+    route: Route | None = None  # 질문 유형 판별 결과 (인물·의도·모르는 이름)
 
 
 def load_sources(
@@ -80,13 +83,19 @@ class SpoilerSafeRAG:
         history_turns: int = 4,
         derived: DerivedIndex | None = None,
         dense: DenseSource | None = None,
+        intents: IntentClassifier | None = None,
     ):
         self.corpus = corpus
         self.chunks = chunks
         self.characters = characters
         self.derived = derived or DerivedIndex(corpus.series_id, [])
-        dense_index, dense_note = (dense or DenseSource(None)).build(chunks)
+        dense = dense or DenseSource(None)
+        dense_index, dense_note = dense.build(chunks)
         self.retriever = SpoilerSafeRetriever(chunks, characters, dense_index, dense_note)
+        # 의도 예시도 문단과 같은 Chroma 디렉터리(컬렉션 `intents`)·임베딩 모델을 쓴다. 질문 임베딩 캐시는 공유한다.
+        # `intents`를 주면 그것을 쓴다(테스트에서 FakeEmbedder 대신 결정적인 키워드 분류기를 넣을 때).
+        intents = intents or build_intent_classifier(dense, embed=dense_index.embed_query if dense_index else None)
+        self.router = QueryRouter(NameResolver(characters, corpus), intents)
         self.generator = generator
         self.logger = logger or QueryLogger(None)
         self.history_turns = history_turns
@@ -100,6 +109,7 @@ class SpoilerSafeRAG:
         log_path: str | Path | None = None,
         summaries_path: str | Path | None = None,
         dense: DenseSource | None = None,
+        intents: IntentClassifier | None = None,
     ) -> "SpoilerSafeRAG":
         """`summaries_path`의 캐시가 유효하면 쓰고, 빠진 부분은 추출식으로 메모리에서 채운다.
 
@@ -107,7 +117,9 @@ class SpoilerSafeRAG:
         """
         corpus, chunks, characters = load_sources(novel_path, characters_path)
         derived = build_in_memory(corpus, chunks, characters, summaries_path)
-        return cls(corpus, chunks, characters, generator, QueryLogger(log_path), derived=derived, dense=dense)
+        return cls(
+            corpus, chunks, characters, generator, QueryLogger(log_path), derived=derived, dense=dense, intents=intents
+        )
 
     # ---------------------------------------------------------------- progress
 
@@ -119,18 +131,20 @@ class SpoilerSafeRAG:
     # --------------------------------------------------------------- retrieval
 
     def retrieve(
-        self, question: str, cutoff: int, trace: RetrievalTrace | None = None
+        self, question: str, cutoff: int, trace: RetrievalTrace | None = None, route: Route | None = None
     ) -> tuple[QueryType, list[Chunk], list[str]]:
         # 사람마다 대표 ID 하나. 정체가 공개된 인물은 사전 조회에서 묶인다(공개 전에는 별개).
-        character_ids = self.characters.recognize(question, cutoff)
-        qtype = route(question, character_ids, character_ids)
+        route = route or self.router.route(question, cutoff)
+        qtype, character_ids = route.qtype, route.character_ids
         r = self.retriever
 
+        # 유형별 근거 구성(§5.3)은 단계 5에서 바꾼다. 지금은 새 7유형을 기존 검색 분기에 대응시킨다.
+        # UNKNOWN_NAME의 고정 문구·제안도 단계 5(answer.py)에서 붙이고, 여기서는 사실 질문처럼 찾는다.
         if qtype is QueryType.SUMMARY:
             summaries = self.derived.summary_context(cutoff)
             # 요약이 있으면 요약 + 가장 최근 장면, 없으면 원문 타임라인으로 대체한다.
             candidates = summaries + r.recent(cutoff, 2) if summaries else r.timeline(cutoff)
-        elif qtype is QueryType.CHARACTER:
+        elif qtype in (QueryType.CHAR_DETAIL, QueryType.CHAR_ACTIVITY):
             candidates = r.by_characters(character_ids, cutoff, limit=8) + r.hybrid(
                 question, cutoff, top_k=4, boost_characters=character_ids, trace=trace
             )
@@ -138,7 +152,7 @@ class SpoilerSafeRAG:
             candidates = r.by_characters(character_ids[:2], cutoff, together=True, limit=8) + r.hybrid(
                 question, cutoff, top_k=4, boost_characters=character_ids, trace=trace
             )
-        elif qtype is QueryType.FIRST_APPEARANCE:
+        elif qtype is QueryType.FIRST:
             first = r.first_appearance(character_ids[:2], cutoff)
             candidates = ([first] if first else []) + r.hybrid(
                 question, cutoff, top_k=3, boost_characters=character_ids, trace=trace
@@ -159,7 +173,8 @@ class SpoilerSafeRAG:
     ) -> Answer:
         cutoff = progress.current_sequence
         trace = RetrievalTrace()
-        qtype, candidates, character_ids = self.retrieve(question, cutoff, trace)
+        route = self.router.route(question, cutoff)
+        qtype, candidates, character_ids = self.retrieve(question, cutoff, trace, route)
 
         # 검색기의 필터만 믿지 않고 최종 후보를 다시 검증한다.
         ranked, blocked = firewall.enforce(candidates, cutoff)
@@ -184,6 +199,7 @@ class SpoilerSafeRAG:
         answer.blocked_ids = [c.chunk_id for c in blocked]
         answer.channels = list(trace.channels)
         answer.retrieval_note = trace.note()
+        answer.route = route
         self.logger.log(
             {
                 "user_id": progress.user_id,
@@ -193,6 +209,10 @@ class SpoilerSafeRAG:
                 "question": question,
                 "query_type": qtype.value,
                 "character_ids": character_ids,
+                "intent": route.intent.intent,
+                "intent_method": route.intent.method,
+                "intent_top_sim": route.intent.top_sim,
+                "unknown_name": [route.unknown.word, route.unknown.suggestion] if route.unknown else None,
                 "evidence_ids": [c.chunk_id for c in answer.evidence],
                 "blocked_ids": answer.blocked_ids,
                 "mode": answer.mode,
@@ -246,7 +266,7 @@ class SpoilerSafeRAG:
         character_ids: list[str],
         cutoff: int,
     ) -> Answer:
-        if qtype is QueryType.FIRST_APPEARANCE and character_ids:
+        if qtype is QueryType.FIRST and character_ids:
             # 이 시점에 독자가 아는 이름으로 부른다 (정체 공개 전이면 공개 전 이름).
             ids = character_ids[:2]
             names = [n for i in ids if (n := self.characters.display_name(i, cutoff))]

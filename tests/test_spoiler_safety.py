@@ -14,6 +14,7 @@ from spoiler_rag.corpus import chunk_corpus, parse_novel
 from spoiler_rag.firewall import SpoilerLeakError, assert_safe, enforce
 from spoiler_rag.embeddings import FakeEmbedder
 from spoiler_rag.index import DenseSource
+from spoiler_rag.intents import KeywordIntentClassifier
 from spoiler_rag.llm import ClaudeGenerator
 from spoiler_rag.models import Chunk, Turn
 from spoiler_rag.router import QueryType
@@ -60,7 +61,9 @@ def fake_dense() -> DenseSource:
 
 @pytest.fixture(scope="module")
 def rag() -> SpoilerSafeRAG:
-    return SpoilerSafeRAG.build(NOVEL_PATH, CHARACTERS_PATH, dense=fake_dense())
+    # FakeEmbedder는 낱말 겹침만 보므로 실제 의도 예시로 분류하면 결과가 우연에 좌우된다. 여기서는 검색·방어선을
+    # 시험하므로 의도는 결정적인 키워드 규칙으로 고정한다(임베딩 의도 분류는 tests/test_router.py).
+    return SpoilerSafeRAG.build(NOVEL_PATH, CHARACTERS_PATH, dense=fake_dense(), intents=KeywordIntentClassifier())
 
 
 def all_positions(rag):
@@ -150,20 +153,20 @@ def test_normal_question_is_answered_not_refused():
     rag = SpoilerSafeRAG.build(NOVEL_PATH, CHARACTERS_PATH, generator=gen)
     answer = rag.ask("하벨은 지금까지 어떤 일을 겪었어?", rag.progress_for(1, 4))
     assert answer.mode == "llm"
-    assert answer.query_type is QueryType.CHARACTER
+    assert answer.query_type is QueryType.CHAR_ACTIVITY
     assert answer.evidence
 
 
 def test_first_appearance_uses_structured_lookup(rag):
     answer = rag.ask("회색 기사는 처음 어디서 나왔어?", rag.progress_for(1, 4), use_llm=False)
-    assert answer.query_type is QueryType.FIRST_APPEARANCE
+    assert answer.query_type is QueryType.FIRST
     assert answer.text.startswith("'회색 기사'는 1권 2장에서 처음 언급돼요.")
 
 
 def test_first_appearance_after_reveal_uses_the_revealed_name(rag):
     # 공개 후에는 카이든으로 부르고, 첫 등장은 공개 전 정체(하벨의 아들)가 처음 언급된 문단까지 거슬러 간다.
     answer = rag.ask("카이든은 처음 어디서 나왔어?", rag.progress_for(2, 4), use_llm=False)
-    assert answer.query_type is QueryType.FIRST_APPEARANCE
+    assert answer.query_type is QueryType.FIRST
     assert answer.text.startswith("'카이든'은 1권 1장에서 처음 언급돼요.")
     assert [c.chunk_id for c in answer.evidence] == ["P0005"]
 
@@ -172,7 +175,7 @@ def test_revealed_alias_still_routes_as_character_question(rag):
     after = rag.progress_for(2, 4).current_sequence
     qtype, candidates, character_ids = rag.retrieve("회색 기사는 누구야?", after)
     assert character_ids == [KAIDEN]  # 같은 인물로 밝혀졌으므로 한 사람으로 센다
-    assert qtype is QueryType.CHARACTER
+    assert qtype is QueryType.CHAR_DETAIL
     assert any("카이든" in c.text for c in candidates)
     assert any("회색 갑옷" in c.text for c in candidates)  # 공개 전 회색 기사 문단도 함께 온다
 

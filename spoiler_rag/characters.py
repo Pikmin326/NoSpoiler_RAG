@@ -40,6 +40,31 @@ _NAME_SUFFIXES = frozenset(
 _NAME_STEMS = (
     "이었", "였", "이에", "이라", "라고", "한테", "에게", "께서", "에서", "으로", "이랑", "하고", "처럼", "까지", "부터", "보다",
 )
+# 추출 사전에 이름(type=name)으로 들어갈 수 있지만 질문에서는 특정 인물을 가리키지 않는 일반 호칭.
+# 『무정』 사전에 실제로 선생·형님·노형·언니·오빠·아씨·얘·할머니·노파가 이름 표기로 들어 있다(2026-12-01 확인).
+# 질문 인식에서만 빼고 사전(등장 문단·future_terms)은 그대로 둔다.
+GENERIC_FORMS = frozenset(
+    {
+        "선생", "선생님", "형", "형님", "노형", "언니", "오빠", "누나", "누님", "동생", "아씨", "아가씨", "얘", "애",
+        "너", "자네", "당신", "할머니", "할아버지", "어머니", "어머님", "아버지", "아버님", "아저씨", "아주머니", "마님",
+        "영감", "부인", "노파", "주인", "서방님", "도련님", "색시", "처녀", "총각", "학생", "기생", "아기", "아가",
+    }
+)
+
+
+def is_recognizable_form(form: str) -> bool:
+    """질문에서 인물 이름으로 인식할 표기인가: 두 글자 이상이고 일반 호칭이 아니다("배가 고파"의 "배" 같은 오인식 방지)."""
+    return len(form.replace(" ", "")) >= 2 and form not in GENERIC_FORMS
+
+
+@dataclass(frozen=True)
+class NameSpan:
+    """질문 속에서 인식한 이름 하나: question[start:end] == form, char_id는 대표 ID."""
+
+    start: int
+    end: int
+    form: str
+    char_id: str
 
 
 @dataclass(frozen=True)
@@ -253,13 +278,26 @@ class CharacterDict:
                 out.setdefault(form, set()).add(char)
         return out
 
+    def recognizable_names(self, cutoff: int) -> dict[str, set[str]]:
+        """`names_known` 중 질문 인식에 쓰는 표기 (`is_recognizable_form`)."""
+        return {form: ids for form, ids in self.names_known(cutoff).items() if is_recognizable_form(form)}
+
     def recognize(self, question: str, cutoff: int) -> list[str]:
         """질문에 나온 인물(사람마다 대표 ID 하나, 질문 속 순서). cutoff 시점에 알려진 이름만 인식한다.
 
         긴 표기부터 맞추고(최장 일치), 낱말 시작에서 시작해 뒤에 조사·어미만 붙은 경우만 받는다
         ("세라믹"의 "세라"는 이름이 아니다). 정체가 공개된 인물은 대표 ID로 바뀐다.
+        일반 호칭("언니", "선생")과 한 글자 표기는 인식하지 않는다(`is_recognizable_form`).
         """
-        known = self.names_known(cutoff)
+        out: list[str] = []
+        for span in self.recognize_spans(question, cutoff):
+            if span.char_id not in out:
+                out.append(span.char_id)
+        return out
+
+    def recognize_spans(self, question: str, cutoff: int) -> list[NameSpan]:
+        """`recognize`와 같은 규칙으로 찾은 이름의 위치 (질문 속 순서). 한 표기가 여러 인물이면 인물마다 하나씩."""
+        known = self.recognizable_names(cutoff)
         taken: list[tuple[int, int]] = []
         hits: list[tuple[int, str]] = []
         for form in sorted(known, key=len, reverse=True):
@@ -278,13 +316,11 @@ class CharacterDict:
                     continue
                 taken.append((i, end))
                 hits.append((i, form))
-        out: list[str] = []
-        for _, form in sorted(hits):
-            for char in sorted(known[form]):
-                rep = self.representative(char, cutoff)
-                if rep not in out:
-                    out.append(rep)
-        return out
+        spans: list[NameSpan] = []
+        for i, form in sorted(hits):
+            reps = dict.fromkeys(self.representative(char, cutoff) for char in sorted(known[form]))
+            spans.extend(NameSpan(i, i + len(form), form, rep) for rep in reps)
+        return spans
 
     def find_in_query(self, question: str, cutoff: int) -> list[str]:
         """`recognize`의 옛 이름 (EntityCatalog 호환)."""
