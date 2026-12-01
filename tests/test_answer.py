@@ -272,7 +272,7 @@ def test_future_name_and_nonexistent_name_get_the_same_answer(tiny, use_llm):
 
 
 def test_unknown_name_alone_gives_only_the_notice(tiny):
-    answer = tiny.ask("리온?", tiny.progress_for(1, 1))
+    answer = tiny.ask("리온은?", tiny.progress_for(1, 1))
     assert answer.query_type is QueryType.UNKNOWN_NAME
     assert answer.text == answer.notice and answer.evidence == []
 

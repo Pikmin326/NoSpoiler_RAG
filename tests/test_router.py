@@ -468,3 +468,16 @@ def test_mujeong_unknown_name_suggestion(mujeong):
     cutoff = corpus.chapters[59].sequence_end
     unknown = resolver.analyze("영자는 지금 어디 있어?", cutoff).unknown
     assert (unknown.word, unknown.suggestion) == ("영자", "영채")
+
+
+@pytest.mark.parametrize(
+    "question, chapter",
+    [
+        ("여기까지 이야기 정리 좀 해 줘", 60),  # 조사 없는 '정리'가 '장로'와 자모 거리 2 (2026-12-01 수정 전 오판)
+        ("지금까지 내용 짧게", 10),  # '내용' → '부용'
+        ("영자 어디 있어?", 60),  # 조사 없는 이름은 후보로 보지 않는다(알려진 한계)
+    ],
+)
+def test_mujeong_words_without_particle_are_not_unknown_names(mujeong, question, chapter):
+    corpus, _, resolver = mujeong
+    assert resolver.analyze(question, corpus.chapters[chapter - 1].sequence_end).unknown is None

@@ -1,8 +1,9 @@
 """질문 속 이름 인식과 틀린 이름 제안 (CLAUDE.md §5.2).
 
 - 이름 인식: `CharacterDict.recognize_spans` (cutoff 시점에 알려진 이름만, 사람마다 대표 ID).
-- 모르는 이름: 질문 낱말(조사 제거, 두 글자 이상) 중 **cutoff 이하 본문 어휘에 없고**, cutoff 이하 인물 이름과
-  **자모 편집거리 ≤ 2**인 낱말이 있으면 그 낱말과 가장 가까운 이름을 제안한다. 이름과 닮지 않은 낱말은 무시한다.
+- 모르는 이름: **조사가 붙은** 질문 낱말("영자는")의 앞부분(두 글자 이상) 중 **cutoff 이하 본문 어휘에 없고**,
+  cutoff 이하 인물 이름과 **자모 편집거리 ≤ 2**인 것이 있으면 가장 가까운 이름을 제안한다. 이름과 닮지 않은 낱말,
+  조사 없는 낱말("정리 좀", "리온?")은 무시한다.
 
 판정에 쓰는 정보(본문 어휘, 인물 이름)는 모두 cutoff 이하이므로, 아직 나오지 않은 인물의 이름과
 세상에 없는 이름은 같은 결과가 된다(불변 규칙 6).
@@ -120,7 +121,9 @@ class NameResolver:
             # 낱말 자체나 조사를 뗀 앞부분이 본문 낱말이면("어머니께서" → "어머니") 이름 오타가 아니다.
             if not _is_hangul_word(word) or any(self.known_word(s, cutoff) for s in [word, *stems]):
                 continue
-            for stem in stems:
+            # 조사가 붙은 앞부분만 이름 후보로 본다("영자는" → "영자"). 조사 없는 낱말은 본문에 없는 현대어
+            # ("정리 좀" → 장로, "내용 짧게" → 부용)를 이름으로 오판해서 뺐다(2026-12-01 사용자 결정, §5.2).
+            for stem in (s for s in stems if len(s) < len(word)):
                 for form, ids in names.items():
                     if abs(len(form) - len(stem)) > 1:
                         continue
