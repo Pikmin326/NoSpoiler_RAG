@@ -1,6 +1,6 @@
 """답변 출력 검증 (3차 방어선).
 
-- 인용한 근거 ID가 실제로 제공된(=허용 범위 안의) 근거인지
+- 인용한 근거 ID가 실제로 제공된(=허용 범위 안의) 근거인지 (근거 본문 속 인용 포함)
 - 독자가 아직 접하지 않은 이름이 답변에 등장하는지 (질문에 사용자가 직접 쓴 이름은 예외)
 - 미래의 존재를 암시하는 메타 표현이 있는지
 """
@@ -13,9 +13,10 @@ from dataclasses import dataclass, field
 from .characters import CharacterDict
 from .models import Chunk
 
-# P: 원문 문단, S: 장 요약, B: 권 요약 (v2 단계 5에서 N: 인물 노트, G: 구간 요약 추가 예정).
-# 영문 대문자 + 숫자 3~4자리를 모두 인용으로 보고 검사한다. 예전 형식(C0001)을 지어내도 걸린다.
+# 근거 ID: P0123 원문 문단, N0012 인물 노트, S0003 장 요약, G001 구간 요약 (CLAUDE.md §5.3).
+# 영문 대문자 + 숫자 3~4자리를 모두 인용으로 보고 검사한다. 예전 형식(C0001, B0001)을 지어내도 걸린다.
 CITATION = re.compile(r"\[([A-Z]\d{3,4})\]")
+ID_PREFIXES = ("P", "N", "S", "G")
 
 META_SPOILER_PHRASES = (
     "나중에 밝혀",
@@ -49,7 +50,11 @@ def verify(
     issues: list[str] = []
     warnings: list[str] = []
 
+    # 제공된 근거의 ID와, 그 근거 본문이 인용한 ID(요약 속 [S0003]·[P0012]). 요약은 정보 상한이 cutoff 이하라
+    # 그 안의 인용도 cutoff 이하 근거다. 모델이 본 적 없는 ID만 지어낸 인용으로 본다.
     allowed_ids = {c.chunk_id for c in evidence}
+    for c in evidence:
+        allowed_ids.update(CITATION.findall(c.text))
     cited = set(CITATION.findall(answer))
     unknown = sorted(cited - allowed_ids)
     if unknown:

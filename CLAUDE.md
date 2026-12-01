@@ -208,8 +208,8 @@ display_name(id, cutoff), future_terms(cutoff), cluster(id, cutoff)
 |---|---|---|
 | FACT | dense+bm25 RRF 상위 | 6문단 |
 | CHAR_DETAIL | 사전 후보(유사도 순) 상위 N ∪ RRF 상위 M | N=8, M=4 |
-| CHAR_ACTIVITY | 그 인물의 장별 노트 전부(cutoff 이하, 시간순) + 사전 후보 상위 N | N=6 |
-| RELATION | 공동 등장 문단 → 많으면 유사도 상위 N, seq 순 정렬 | N=12 |
+| CHAR_ACTIVITY | 그 인물의 장별 노트 전부(cutoff 이하, 시간순) + 사전 후보 상위 N + RRF 상위 M | N=6, M=3 |
+| RELATION | 공동 등장 문단 → 많으면 유사도 상위 N, seq 순 정렬 (+ RRF 상위 M, 단계 5 구현) | N=12, M=3 |
 | FIRST | 첫 등장(1명) / 첫 공동 등장(2명) seq 문단 ±1 + RRF 상위 2 | — |
 | SUMMARY | 장 요약 / 10장 구간 요약 + 최근 원문 2문단 | 기존 |
 | UNKNOWN_NAME | 고정 문구 + 제안 + 그 낱말을 뺀 질문으로 FACT | — |
@@ -261,7 +261,7 @@ data/sample_characters.json           신규   샘플 소설 정답 사전 (손�
 data/intent_examples.json             신규   의도별 예시 질문
 ```
 
-- `entities.py`, `entity_extraction.py`, `pipeline.py`는 새 모듈이 동작하고 테스트가 옮겨진 뒤 삭제한다. 기존 `data/derived/<작품>/entities.json`은 읽지 않는다. (단계 2에서 `entities.py`·`entity_extraction.py`·`sample_entities.json` 삭제 완료. 옛 추출기 골격은 `git show f6df120:spoiler_rag/entity_extraction.py`.)
+- `entities.py`, `entity_extraction.py`, `pipeline.py`는 새 모듈이 동작하고 테스트가 옮겨진 뒤 삭제한다. 기존 `data/derived/<작품>/entities.json`은 읽지 않는다. (단계 2에서 `entities.py`·`entity_extraction.py`·`sample_entities.json` 삭제 완료. 옛 추출기 골격은 `git show f6df120:spoiler_rag/entity_extraction.py`. 단계 5에서 `pipeline.py` → `answer.py`(`git mv`).)
 
 ## 7. 단계별 작업 (Claude Code 세션 단위)
 
@@ -386,19 +386,22 @@ B → C 차이가 교수님 지적 4의 직접 근거.
   - leave-one-out: 의도·유형 105/125. first 27/27, activity 32/34, summary 29/29, general 17/35. 남은 혼동은 인물 1명 general(성격·나이·이유) → activity 13개("{인물}는 어떻게 됐어?", "{인물}가 누구였더라?"에 끌림) → 예시는 두고 단계 5에서 CHAR_ACTIVITY 근거에 RRF 상위 문단도 넣어 보완(사용자 결정). 인물 0명의 미래 질문("이 이야기 끝에 가면 어떻게 돼?")은 summary → SUMMARY(cutoff 이하 요약만 쓰므로 유출은 없음).
   - 『무정』 확인: "영자"→영채, "형석"→형식 제안, "할머니"·"선생님"·"배가 고파"는 인물 아님, "병욱"(60장)은 인식·제안 없음. 알려진 한계: 부사 "우선"은 신우선으로 인식.
   - 사전 품질 문제 발견(§8.4에서 검수): 월향(C043)에 "월화" 표기 30개가 섞임(원작에서 월화는 영채의 선배 기생으로 다른 인물인데 추출이 한 인물로 합침). 정체 공개(seq 390) 뒤 "월화" 질문이 영채로 묶임.
-- [ ] 단계 5 검색 결합과 답변
+- [x] 단계 5 검색 결합과 답변 (2026-12-01)
+  - 구현: `retriever.by_dict`(사전 후보 → `DenseIndex.vectors` 코사인 순, 임베딩 없으면 BM25 순, `neighbors`), `answer.py`(`pipeline.py`를 `git mv`, 유형별 근거 `gather`, `EvidenceSet`이 채널·mention type 기록 + 같은 장 ±1문단, 노트 근거 `N####`, 모르는 이름 고정 문구·`strip_word`), `prompts.py`(답변·구간 요약 프롬프트, 유형별 `<answer_guide>`), `summaries.py` 개편(장 요약 `S` = 사전 `chapter_summaries`, 없으면 추출식 / 10장 구간 요약 `G`, 권 요약 삭제), `Chunk.channels`·`mention_types`, `config.EVIDENCE_LIMITS`·`CONTEXT_WINDOW`·`SEGMENT_CHAPTERS`·`SUMMARY_MAX_CHAPTERS`, verifier 중첩 인용 허용, 답변·구간 요약 토큰 기록, `prepare --dry-run` 구간 요약 비용, `eval_mujeong.py --llm --dry-run`. 테스트 300개(`tests/test_answer.py` 28개, `tests/test_derived.py` 재작성 25개). 상세는 CHANGELOG.
+  - 정한 해석: RELATION에도 RRF 상위 3을 붙임(설계 표에 없음, 공동 등장 문단이 없거나 적을 때 보충. 단계 4까지도 붙어 있었음). UNKNOWN_NAME은 그 낱말이 든 어절을 뺀 질문으로 검색·생성(미래 이름과 없는 이름의 근거·응답이 같음), 낱말만 있으면 고정 문구만. 근거 정렬 = (sequence_end, sequence_start, 원문 먼저). 첫 등장 추출식 답은 첫 등장 문단 + 앞뒤 문단·RRF를 근거로 보여 줌.
+  - 『무정』 회귀(답변 생성 없음): BM25 12/16(단계 4와 같음), dense 11/16 → 13/16(R2·A1 새로 맞음). 범위 밖 근거·유출 0. 남은 실패: F4(신우선 "신문기자" 대사가 화자 생략이라 사전에 없음 → §8.3), F10(BM25 길이 보정으로 정답 문단 7위), F12("마지막에"가 first로 분류 → §8.4 의도 평가).
+  - 비용: 질문 임베딩 782 토큰(평가 두 번). Claude 구간 요약(13구간 약 $0.011)과 `--llm` 평가(33문항 약 $0.032)는 dry-run만 하고 실행하지 않음(사용자 승인 대기).
 - [ ] 단계 6 화면
 - [ ] 단계 7 평가
 - [ ] 논문
 
 - 단가(`config.PRICES_USD_PER_MTOK`, 2026-11-30 사용자 입력, 100만 토큰당 달러): `text-embedding-3-small` 0.02 / `claude-haiku-5-5` 입력 0.1·출력 0.5 / `claude-sonnet-5-5` 입력 2·출력 10.
 
-다음 세션 시작점: **단계 5 (검색 결합과 답변, `retriever.py` dict 채널·`answer.py`·`prompts.py`).** 새 세션에서 "CLAUDE.md 읽고 단계 5 시작해줘".
-- 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 266개 통과 확인.
-- 할 일(§5.3, §7 단계 5):
-  - `retriever.py` dict 채널: 사전 후보 문단(`paragraphs_of`/`co_paragraphs`, cutoff·`MENTION_TYPES`)의 벡터를 `DenseIndex.vectors`로 꺼내 질문 임베딩과 코사인 순위. 임베딩이 없으면 BM25 점수나 seq 순으로 대체. 근거마다 채널 출처·mention type 기록.
-  - `answer.py`(pipeline.py 대체): `QueryRouter.route` 결과로 유형별 근거(§5.3 표). **CHAR_ACTIVITY에는 노트 전부 + 사전 후보 상위 N에 더해 RRF 상위 몇 문단도 넣는다**(단계 4 사용자 결정: 속성 질문이 activity로 잘못 가도 답할 수 있게). UNKNOWN_NAME은 고정 문구 + 제안 + 그 낱말을 뺀 질문으로 FACT. 근거 같은 장 ±1문단, seq 순 정렬.
-  - `prompts.py`(§5.3 프롬프트), 인용 ID `P/N/S/G`, verifier `CITATION` 정규식. 노트·요약을 위치가 있는 근거(`N####`, `S####`)로.
-  - 장 요약을 사전 추출 결과(`chapter_summaries`)로 바꾸고 10장 구간 요약 `G`(summaries.py).
-  - 테스트: dict 채널 pre-filter, RELATION 교집합, FIRST 최소 seq, 미래 이름과 없는 이름의 응답 동일, 근거 seq 정렬.
+다음 세션 시작점: **단계 6 (화면, `app.py`).** 새 세션에서 "CLAUDE.md 읽고 단계 6 시작해줘".
+- 시작 전: `git status`, 브랜치 `v2` 확인, `.\.conda\python.exe -m pytest -q`로 300개 통과 확인.
+- 할 일(§5.4, §7 단계 6):
+  - 질문 탭: 답변 + "검색 정보"(유형·의도, 근거별 채널(`Chunk.channels`)·mention type·장 위치, 빠진 채널 사유 `Answer.retrieval_note`, 모르는 이름 `Answer.notice`). 지금은 "근거 보기" 펼침에 채널·mention type만 간단히 표시.
+  - 인물 행적 탭(§5.4): `character_options(cutoff)` 선택 → `notes_of` 장별 노트 시간순 → 장마다 펼치면 그 장에서 그 인물이 나온 문단 원문(`mentions_in`으로 표기 강조). LLM 호출 없음, 서버에서 cutoff로 거른 데이터만.
+  - 작품별 예시 질문(샘플 / 『무정』 S1~S9). 사이드바 진행도는 기존 것.
+  - **완료 기준:** 『무정』에서 S1~S9 시연 가능(사용자 확인). 시연 전에 사용자 승인을 받아 Claude 구간 요약(`prepare --novel data/novels/mujeong --summarize`, dry-run 약 $0.011)과 답변 생성 평가(`eval_mujeong.py --llm --dense`, dry-run 약 $0.032)를 돌려 프롬프트를 확인하면 좋다.
 - 의도 예시를 바꾸면 `prepare --novel data/novels/mujeong --embed`(바뀐 예시만, 비용 아주 작음) → `scripts/intent_loo.py`로 확인.

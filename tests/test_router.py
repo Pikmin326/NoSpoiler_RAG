@@ -20,7 +20,7 @@ from spoiler_rag.intents import (
     vote,
 )
 from spoiler_rag.names import NameResolver, jamo_distance
-from spoiler_rag.pipeline import load_sources
+from spoiler_rag.answer import load_sources
 from spoiler_rag.router import QueryRouter, QueryType, decide
 
 LIAN, HABEL, SERA, GRAY, KAIDEN, AYLA = "C001", "C002", "C003", "C005", "C006", "C008"

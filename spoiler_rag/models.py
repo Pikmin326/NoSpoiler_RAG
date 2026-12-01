@@ -32,6 +32,24 @@ class Chapter:
         return f"{self.book_number}권 {self.chapter_number}장"
 
 
+# 근거 종류와 ID 접두사 (CLAUDE.md §5.3). 모든 근거는 위치(sequence)를 가지고 firewall·verifier를 통과한다.
+RAW = "raw_chunk"  # 원문 문단 P0123 (P + 문단 seq 4자리)
+NOTE = "character_note"  # 장별 인물 노트 N0012 (N + 사전 노트 순번)
+CHAPTER_SUMMARY = "chapter_summary"  # 장 요약 S0003 (S + 작품 안 장 순번)
+SEGMENT_SUMMARY = "segment_summary"  # 10장 구간 요약 G001 (G + 구간 순번)
+
+# 근거를 가져온 채널. 한 근거가 여러 채널에서 나오면 모두 기록한다(화면 "검색 정보", 평가).
+CHANNEL_LABELS = {
+    "dense": "신경망 임베딩",
+    "bm25": "BM25",
+    "dict": "인물 사전",
+    "note": "인물 노트",
+    "summary": "요약",
+    "recent": "최근 원문",
+    "context": "앞뒤 문단",
+}
+
+
 @dataclass
 class Chunk:
     chunk_id: str
@@ -42,8 +60,11 @@ class Chunk:
     sequence_start: int | None
     sequence_end: int | None
     # 인물 등장은 Chunk에 태깅하지 않고 인물 사전(`CharacterDict`)에 cutoff를 넘겨 조회한다.
-    content_type: str = "raw_chunk"  # raw_chunk | chapter_summary | book_summary
+    content_type: str = RAW  # RAW | NOTE | CHAPTER_SUMMARY | SEGMENT_SUMMARY
     location: str = ""  # 파생 레코드처럼 "N권 M장"으로 표현하기 어려운 경우의 표시 이름
+    # 질문마다 붙는 검색 정보. 검색기가 들고 있는 원본은 비워 두고, 근거로 쓸 때 `dataclasses.replace`로 복사본에 적는다.
+    channels: tuple[str, ...] = ()
+    mention_types: tuple[str, ...] = ()  # dict 채널이면 그 문단에서 질문 인물이 나온 mention type
 
     @property
     def has_position_metadata(self) -> bool:

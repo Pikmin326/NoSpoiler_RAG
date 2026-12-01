@@ -25,17 +25,17 @@ flowchart LR
         EMB --> DC[("data/derived/<br/>chroma/ paragraphs")]
         DC --> IDX["index.py<br/>신경망 임베딩 인덱스 + BM25 인덱스"]
         CH --> IDX
-        CH --> SUM["summaries.py<br/>장 요약 · 권 요약"]
-        B --> SUM
+        B --> SUM["summaries.py<br/>장 요약(사전 추출 결과) · 10장 구간 요약"]
+        CH --> SUM
         SUM --> CACHE[("data/derived/<br/>summaries.json")]
     end
 
     subgraph QRY["질의 단계: 질문 → 답변"]
         direction TB
         Q["사용자 질문 + 읽은 위치"] --> R["router.py<br/>질문 유형 분류"]
-        R --> RT["retriever.py + summaries.py<br/>cutoff 이하만 검색"]
+        R --> RT["answer.py 유형별 근거<br/>retriever(dense·bm25·dict) + 노트 + 요약<br/>cutoff 이하만"]
         RT --> FW["firewall.py<br/>경계 재검증"]
-        FW --> G["llm.py<br/>Claude 답변 생성"]
+        FW --> G["llm.py + prompts.py<br/>Claude 답변 생성"]
         G --> V["verifier.py<br/>출력 검증"]
         V --> A["답변 + 근거 ID"]
     end
@@ -63,12 +63,15 @@ flowchart TD
     B -->|"DenseIndex.sync<br/>바뀐 문단만 OpenAI 임베딩"| DC[("chroma/ 컬렉션 paragraphs<br/>P0123 · seq · text_hash · 벡터")]
     DC --> J["DenseIndex.search<br/>where seq ≤ cutoff"]
     D --> K["BM25Index<br/>키워드 점수"]
-    D --> L["DerivedBuilder<br/>장 순서대로 요약 생성"]
+    G -->|"chapter_summaries"| SC["chapter_summary_chunks<br/>장 요약 S0001… (사전에 없는 장은 추출식)"]
+    D --> SC
+    SC --> L["DerivedBuilder<br/>10장 구간 순서대로 구간 요약 생성"]
     C --> L
     G -->|"fingerprint, future_terms"| L
-    L --> M["DerivedRecord<br/>장·권 요약 + 생성 범위·근거·해시"]
+    L --> M["DerivedRecord<br/>구간 요약 G001… + 생성 범위·근거·입력 해시"]
     M -->|"SummaryStore.save"| N[("summaries.json 캐시")]
-    N -->|"앱 시작 시 load, 빠진 부분은 추출식으로 보충"| O["DerivedIndex<br/>cutoff 이하 레코드만 조회"]
+    N -->|"앱 시작 시 load, 빠진 부분은 추출식으로 보충"| O["DerivedIndex<br/>cutoff 이하 장·구간 요약만 조회"]
+    SC --> O
 ```
 
 ### 단계별 설명
@@ -84,8 +87,8 @@ flowchart TD
 | 문단 임베딩 검색 | `index.DenseIndex.search` | 질문 벡터로 Chroma에 질의하되 `where={"seq": {"$lte": cutoff}}` 필터를 걸어 허용 범위 안에서만 코사인 유사도로 찾습니다. 질문 임베딩은 메모리 캐시에 둡니다. 키·인덱스가 없으면 만들지 않고 검색기는 BM25만 씁니다. | 질문과 본문의 표현이 다른 서술형 질문("어디서 공부해?" ↔ "시카고")을 글자 일치로는 찾지 못합니다(중간보고에서 확인). 필터를 질의 안에 넣어야 "검색 후 필터"가 되지 않습니다. 사전 채널(단계 5)은 `DenseIndex.vectors`로 후보 문단 벡터를 꺼내 순위를 매깁니다. |
 | 키워드 인덱스 | `index.BM25Index` + `text.bm25_tokens` | 원형 단어와 조사를 뗀 형태를 함께 색인하고 BM25로 점수를 매깁니다. | 벡터는 의미에는 강하지만 **고유명사·정확한 문구**에는 약합니다. BM25가 그 빈틈을 채웁니다. |
 | pre-filter | `DenseIndex.search`, `BM25Index.search` | 임베딩은 Chroma `where` 필터로, BM25는 `sequence_end` 순 정렬 + **이분 탐색으로 후보를 먼저 자른 뒤** 점수를 계산합니다. BM25의 문서 빈도·평균 길이도 허용 범위 안에서만 셉니다. 인물 사전 조회도 `seq ≤ cutoff`인 mention만 씁니다. | "검색 후 걸러내기(post-filter)"는 top-k가 미래 chunk로 채워진 뒤 걸러져 결과가 비는 문제가 있고, 통계로 미래 정보가 순위에 스며들 수도 있습니다. 먼저 자르면 미래 chunk는 후보에조차 들어오지 않습니다. 위치 메타데이터가 없는 chunk는 **색인 자체를 거부**합니다. |
-| 파생 데이터 생성 | `summaries.DerivedBuilder` | 장을 **순서대로** 처리하며 장 요약과 (권이 끝나면) 권 요약을 만듭니다(인물 스냅샷은 v2 단계 2에서 제거, 인물 정보는 사전의 장별 노트). 입력은 *그 장까지의 원문 + 이전 단계 산출물* 뿐입니다. | 전체 소설을 한 번에 넣고 "각 장을 요약하라"고 하면 모델이 미래를 알고 있어 앞 장 요약에 정체 공개나 결과가 섞입니다. 시점별로 입력을 제한해서 생성하면 이 오염이 구조적으로 불가능해집니다. |
-| 생성 기록·캐시 | `DerivedRecord`, `SummaryStore` | 레코드마다 `generation_scope_end`, 근거 chunk ID, 모델, 프롬프트 버전, 생성 시각, 검증 상태, **그 시점까지의 원문 누적 해시**를 JSON에 저장합니다. | 사고가 났을 때 어떤 입력으로 만들었는지 추적할 수 있어야 합니다. 원문이 바뀌면 해시가 달라져 오래된 요약이 자동으로 폐기되므로, 낡은 캐시가 미래 정보를 품은 채 남는 일이 없습니다. |
+| 요약 | `summaries.chapter_summary_chunks`, `summaries.DerivedBuilder` | 장 요약(`S` + 장 순번)은 인물 사전 추출 때 함께 만든 `chapter_summaries`를 씁니다(사전에 없는 장은 그 장 원문 문장을 골라 추출식). 10장 구간 요약(`G` + 구간 순번)은 구간을 **순서대로** 처리하며, 입력은 *그 구간의 장 요약 + 바로 앞 구간 요약* 뿐입니다(v2 단계 5에서 권 요약을 없앰). | 전체 소설을 한 번에 넣고 "각 장을 요약하라"고 하면 모델이 미래를 알고 있어 앞 장 요약에 정체 공개나 결과가 섞입니다. 시점별로 입력을 제한해서 생성하면 이 오염이 구조적으로 불가능해집니다. |
+| 생성 기록·캐시 | `DerivedRecord`, `SummaryStore` | 구간 요약마다 `generation_scope_end`(구간 끝), 근거 ID, 모델, 프롬프트 버전, 생성 시각, 검증 상태, **입력(장 요약 텍스트 + 사전 지문)의 해시**를 JSON에 저장합니다. | 사고가 났을 때 어떤 입력으로 만들었는지 추적할 수 있어야 합니다. 사전·장 요약이 바뀌면 해시가 달라져 그 구간이 자동으로 다시 만들어지므로, 낡은 캐시가 미래 정보를 품은 채 남는 일이 없습니다. |
 | 생성 검증 | `summaries.DerivedBuilder._generate` + `verifier.verify` | 생성된 요약에 아직 접하지 않은 이름·미래 암시 표현이 있으면 1회 재생성하고, 실패하면 추출식으로 대체합니다. | LLM은 지시를 어길 수 있으므로, 프롬프트만 믿지 않고 결과를 코드로 한 번 더 검사합니다. |
 
 ### 2-1. 인물 사전 (`characters.json` → `CharacterDict`)
@@ -161,30 +164,36 @@ flowchart TD
     IC --> RT["router.QueryRouter<br/>인물 수 × 의도 → 7유형"]
     ENT --> RT
 
-    RT -->|"SUMMARY"| S1["DerivedIndex.summary_context<br/>장 요약 + 최근 원문 2개"]
-    RT -->|"CHAR_DETAIL / CHAR_ACTIVITY"| S2["by_characters (사전 등장 문단)<br/>+ hybrid"]
-    RT -->|"RELATION"| S3["두 인물의 공동 등장 문단 (±1)<br/>+ hybrid"]
-    RT -->|"FIRST"| S4["first_appearance 사전 조회<br/>+ hybrid"]
-    RT -->|"FACT / UNKNOWN_NAME"| S5["hybrid 검색"]
+    RT -->|"SUMMARY"| S1["장 요약 S / 10장 구간 요약 G<br/>+ 최근 원문 2개"]
+    RT -->|"CHAR_ACTIVITY"| S2a["장별 인물 노트 N 전부<br/>+ dict 상위 6 + RRF 상위 3"]
+    RT -->|"CHAR_DETAIL"| S2["dict 상위 8 ∪ RRF 상위 4"]
+    RT -->|"RELATION"| S3["dict 공동 등장 문단 (±1) 상위 12<br/>+ RRF 상위 3"]
+    RT -->|"FIRST"| S4["dict 첫 (공동) 등장 = 최소 seq<br/>+ RRF 상위 2"]
+    RT -->|"FACT"| S5["RRF 상위 6"]
+    RT -->|"UNKNOWN_NAME"| S6["고정 문구 + 이름 제안<br/>+ 그 낱말을 뺀 질문으로 FACT"]
 
-    S5 --> HY
-    subgraph HY["retriever.hybrid"]
+    subgraph CHN["retriever 채널 (모두 seq ≤ cutoff로 먼저 거름)"]
         direction LR
-        V1["dense 채널<br/>DenseIndex.search (where seq ≤ cutoff)"] --> RRF["RRF 통합<br/>+ 인물 가산점"]
-        V2["bm25 채널<br/>BM25Index.search"] --> RRF
+        V1["dense<br/>DenseIndex.search (where seq ≤ cutoff)"] --> RRF["RRF 통합<br/>+ 인물 가산점"]
+        V2["bm25<br/>BM25Index.search"] --> RRF
+        V3["dict<br/>사전 등장 문단 → 질문 벡터와 코사인 순<br/>(임베딩 없으면 BM25 순)"]
     end
 
-    S1 --> FW
-    S2 --> FW
-    S3 --> FW
-    S4 --> FW
-    HY --> FW
+    CHN -.-> S2
+    S1 --> CTX
+    S2a --> CTX
+    S2 --> CTX
+    S3 --> CTX
+    S4 --> CTX
+    S5 --> CTX
+    S6 --> CTX
+    CTX["EvidenceSet<br/>같은 근거는 합치고 채널·mention type 기록<br/>원문 문단에 같은 장 앞뒤 ±1문단"] --> FW
     FW["firewall.enforce<br/>중복 제거 + sequence_end ≤ cutoff 재검증"] -->|"차단된 것은 blocked_ids로 로그"| EV["evidence<br/>서술 순서로 정렬"]
 
     EV --> MODE{"Claude 사용 가능?"}
     HIS["이전 대화<br/>turn.cutoff ≤ cutoff 인 것만, 최근 4턴"] --> GEN
-    MODE -->|"예"| GEN["llm.ClaudeGenerator<br/>assert_safe 후 API 호출"]
-    MODE -->|"아니오 / API 오류"| EXT["pipeline._extractive<br/>근거 문단 그대로 표시"]
+    MODE -->|"예"| GEN["llm.ClaudeGenerator<br/>assert_safe 후 API 호출<br/>(prompts.py: 유형별 답변 지시)"]
+    MODE -->|"아니오 / API 오류"| EXT["answer._extractive<br/>노트·요약 + 근거 문단 표시"]
     GEN --> VER["verifier.verify<br/>인용 ID · 미래 이름 · 메타 표현"]
     VER -->|"통과"| OUT["Answer<br/>text, evidence, mode"]
     VER -->|"실패 → 실패 사유를 넣어 1회 재생성"| GEN
@@ -192,55 +201,56 @@ flowchart TD
     NEU --> OUT
     EXT --> OUT
     OUT --> LOG[("store.QueryLogger<br/>data/logs/queries.jsonl")]
-    OUT --> SHOW["화면: 답변 + 유형 + 근거 보기"]
+    OUT --> SHOW["화면: 답변 + 유형 + 근거 보기(채널·mention type)"]
 ```
 
 ### 단계별 설명
 
 | 단계 | 모듈 | 하는 일 | 이 기술을 쓴 이유 |
 |---|---|---|---|
-| 읽은 위치 → cutoff | `app.py`, `pipeline.progress_for`, `store.ProgressStore` | 사이드바에서 고른 "N권 M장까지 읽음"을 그 장의 **마지막 문단 sequence**(`cutoff`)로 바꾸고 JSON에 저장합니다. 읽지 않은 권·장의 제목은 화면에서 숨깁니다. | 이후 모든 단계가 이 정수 하나만 받으면 되므로 경계 로직이 한 곳에 모입니다. 장 제목도 스포일러일 수 있어 UI에서부터 숨깁니다. |
+| 읽은 위치 → cutoff | `app.py`, `answer.progress_for`, `store.ProgressStore` | 사이드바에서 고른 "N권 M장까지 읽음"을 그 장의 **마지막 문단 sequence**(`cutoff`)로 바꾸고 JSON에 저장합니다. 읽지 않은 권·장의 제목은 화면에서 숨깁니다. | 이후 모든 단계가 이 정수 하나만 받으면 되므로 경계 로직이 한 곳에 모입니다. 장 제목도 스포일러일 수 있어 UI에서부터 숨깁니다. |
 | 인물 인식 | `characters.recognize` | 질문에 나온 이름 중 **cutoff 시점에 알려진 것만** 인물로 인식합니다. 긴 표기부터 맞추고, 낱말 시작에서 시작해 뒤에 조사·호칭만 붙은 경우만 받습니다("세라믹"의 "세라"는 제외). 정체가 공개된 인물은 대표 ID 하나로 바뀝니다. | 정체 공개 전에는 "회색 기사"를 카이든으로 확장하지 않습니다. 사용자가 미래의 이름을 직접 써도 인식되지 않아, 답변이 "그 이름을 안다"는 방향으로 흐르지 않습니다. |
 | 질문 유형 분류 | `router.QueryRouter` (`names.py`, `intents.py`) | 질문 속 인물 수(사전 이름 인식)와 의도(예시 질문 임베딩: 처음 / 행적 / 줄거리 / 그 외)로 7유형을 정합니다. 이름은 `{인물}`로 바꾼 뒤 인물 수가 같은 예시 중 가까운 5개의 유사도⁸ 투표로 의도를 정하고, 인물이 없는데 아는 이름과 닮은 낱말이 있으면 `UNKNOWN_NAME`(이름 제안). | 질문마다 필요한 근거가 다릅니다("줄거리"에는 요약, "관계"에는 두 인물이 함께 나온 문단). LLM으로 분류하면 질문 내용이 한 번 더 모델에 나가고 비용이 듭니다. 키워드 규칙은 표현이 조금만 달라도 놓쳐서 예시 임베딩을 씁니다. 이름을 자리표시로 바꿔 특정 인물이 아니라 질문의 형태로 비교합니다. 임베딩을 못 쓰면 키워드 규칙으로 대신합니다. |
-| 요약 검색 | `DerivedIndex.summary_context` | cutoff 이하의 장 요약을 순서대로 가져오고, 장 요약이 많아지면 끝난 권은 권 요약으로 대체합니다. 아직 반영되지 않은 가장 최근 원문 2개를 덧붙입니다. | 긴 작품에서 원문 chunk를 고르게 뽑는 방식은 품질이 떨어집니다. 미리 만든 요약을 쓰면 입력이 짧아지고 사건 순서가 보존됩니다. |
-| 인물 검색 | `retriever.by_characters` | 인물 사전에서 그 인물(정체가 공개됐으면 묶어서)이 나온 문단을 서술 순서로 가져옵니다. 대명사·묘사로만 나온 문단도 포함됩니다. 많으면 고르게 8개(단계 5에서 질문 임베딩 유사도 순으로 바뀜). | top-k 검색은 인물 관련 문단을 일부만 가져옵니다. 사전은 후보를 누락 없이 주고, 이름 없이 "그"로만 나온 문단도 잡습니다. |
-| 관계·첫 등장 | `retriever.by_characters(together=True)`, `first_appearance` | 두 인물의 **공동 등장 문단**(같은 문단 또는 ±1), 또는 인물이 **처음** 나온 문단(두 명이면 처음 함께 나온 문단)을 사전에서 찾습니다. | 이런 질문은 의미 검색보다 구조화 조회가 정확합니다. 첫 등장은 LLM 없이도 "1권 2장에서 처음 언급돼요."라고 바로 답할 수 있습니다. |
-| 하이브리드 검색 | `retriever.hybrid`, `retriever.channel_results` | 채널(`dense`, `bm25`)마다 top 20 순위를 만들고 **RRF**(Reciprocal Rank Fusion, `1/(60+순위)`의 합)로 합치며, 질문 속 인물이 (사전 기준으로) 나오는 문단에 가산점을 줍니다. dense를 못 쓰면(키·캐시 없음, 질문 임베딩 실패) 그 채널만 빼고, 사유를 `RetrievalTrace`에 남겨 답변(`Answer.channels`, `retrieval_note`)과 로그에 기록합니다. | 두 검색의 점수는 단위가 달라 직접 더할 수 없습니다. RRF는 순위만 쓰므로 점수 정규화가 필요 없고, 채널을 더하거나 빼기 쉽습니다(단계 5에서 인물 사전 채널 추가). 가산점도 cutoff 이하 사전 조회로 계산합니다. |
+| 요약 검색 | `DerivedIndex.summary_context` | cutoff 이하의 장 요약(`S`)을 순서대로 가져오고, 24개를 넘으면 끝난 10장 구간은 구간 요약(`G`)으로 대체합니다. 아직 반영되지 않은 가장 최근 원문 2개를 덧붙입니다. | 긴 작품에서 원문 chunk를 고르게 뽑는 방식은 품질이 떨어집니다. 미리 만든 요약을 쓰면 입력이 짧아지고 사건 순서가 보존됩니다. |
+| 인물 사전 채널 (`dict`) | `retriever.by_dict`, `rank_by_question` | 사전에서 그 인물(정체가 공개됐으면 묶어서)이 나온 cutoff 이하 문단(대명사·묘사 포함, `MENTION_TYPES`)을 후보로 받고, 저장된 문단 벡터(`DenseIndex.vectors`)와 질문 벡터의 코사인 순으로 상위 N개를 고릅니다. 임베딩이 없으면 BM25 점수 순(사유 기록). 근거마다 그 문단의 mention type을 적습니다. | top-k 검색은 인물 관련 문단을 일부만 가져옵니다. 사전은 후보를 누락 없이 주고(이름 없이 "그"로만 나온 문단 포함), 임베딩은 그중 질문과 맞는 문단을 고릅니다(사전 = 후보 집합, 임베딩 = 순위). |
+| 인물 행적 | `SpoilerSafeRAG.note_chunks` | 그 인물의 장별 노트(`N####`, cutoff 이하, 시간순) 전부 + dict 상위 6 + RRF 상위 3. | "지금까지 X가 한 일"은 top-k로는 다 못 가져옵니다. 노트는 장마다 한두 문장이라 전부 넣어도 짧습니다. RRF는 성격·나이 같은 속성 질문이 행적으로 잘못 분류됐을 때를 보완합니다(단계 4 결정). |
+| 관계·첫 등장 | `retriever.by_dict(together=True)`, `first_appearance` | 두 인물의 **공동 등장 문단**(같은 문단 또는 ±1, 질문 유사도 상위 12), 또는 인물이 **처음** 나온 문단(최소 seq, 두 명이면 처음 함께 나온 문단)을 사전에서 찾고, RRF 상위 몇 개를 보탭니다. 첫 등장 문단은 생성기에 따로 알려 줍니다. | 이런 질문은 의미 검색보다 구조화 조회가 정확합니다. 첫 등장은 LLM 없이도 "1권 2장에서 처음 언급돼요."라고 바로 답할 수 있습니다. |
+| 하이브리드 검색 | `retriever.hybrid`, `retriever.channel_results` | 채널(`dense`, `bm25`)마다 top 20 순위를 만들고 **RRF**(Reciprocal Rank Fusion, `1/(60+순위)`의 합)로 합치며, 질문 속 인물이 (사전 기준으로) 나오는 문단에 가산점을 줍니다. dense를 못 쓰면(키·캐시 없음, 질문 임베딩 실패) 그 채널만 빼고, 사유를 `RetrievalTrace`에 남겨 답변(`Answer.channels`, `retrieval_note`)과 로그에 기록합니다. | 두 검색의 점수는 단위가 달라 직접 더할 수 없습니다. RRF는 순위만 쓰므로 점수 정규화가 필요 없고, 채널을 더하거나 빼기 쉽습니다. 가산점도 cutoff 이하 사전 조회로 계산합니다. 결과마다 찾은 채널(dense/bm25)을 적습니다. |
+| 근거 모음 | `answer.EvidenceSet` | 채널마다 찾은 근거를 하나로 합치며 채널 출처(`Chunk.channels`)와 mention type을 모으고, 검색으로 찾은 원문 문단에 **같은 장 안 앞뒤 ±1문단**(`context`)을 붙입니다. | 대사·장면은 앞뒤 문단을 봐야 누가 한 말인지 알 수 있습니다. cutoff는 항상 장 끝이므로 같은 장 문단은 모두 허용 범위입니다(그래도 cutoff로 거르고 firewall도 다시 검사). 출처 기록은 화면 "검색 정보"와 평가(채널별 기여)에 씁니다. |
+| 모르는 이름 | `answer.unknown_name_notice`, `strip_word` | "N권 M장까지의 내용에서는 'X'라는 이름을 찾을 수 없어요. 혹시 'Y'를 말씀하신 건가요?" + 그 낱말이 든 어절을 뺀 질문으로 사실 질문처럼 찾아 답합니다. | 제안·검색 모두 cutoff 이하 자료만 쓰고 그 낱말 자체는 검색에 쓰지 않으므로, 아직 안 나온 이름과 없는 이름의 응답이 글자만 다르고 똑같습니다(불변 규칙 6). |
 | firewall | `firewall.enforce` | 모든 경로의 후보를 모아 중복을 없애고, **위치 정보가 없거나 `sequence_end > cutoff`인 것을 차단**합니다. 차단된 ID는 로그에 남깁니다. | 검색기마다 필터를 따로 두면 한 곳이 빠져도 모릅니다. 마지막에 **단일 지점**에서 다시 검사하면, 위의 어느 단계에 버그가 있어도 LLM에 닿기 전에 잡힙니다. 요약도 같은 `Chunk`로 변환되므로 같은 검사를 받습니다. |
-| 근거 정렬 | `pipeline.ask` | 모델에는 근거를 **서술 순서**로, 화면에는 **관련도 순**으로 보여 줍니다. | 모델이 사건의 선후 관계를 올바르게 이해하게 하고, 사용자는 가장 관련 있는 근거를 먼저 보게 하려는 것입니다. |
-| 대화 기록 격리 | `pipeline.ask` | 이전 대화 중 **생성 당시 cutoff가 현재 cutoff 이하인 턴만**, 최근 4턴까지 모델에 보냅니다. | 진행도를 뒤로 돌렸을 때, 앞서 더 멀리 읽은 상태에서 나눈 대화가 컨텍스트에 남아 있으면 그것이 스포일러가 됩니다(메모리 스포일러). 턴마다 cutoff를 저장해 두어 걸러냅니다. |
+| 근거 정렬 | `answer.ask` | 모델에는 근거를 **서술 순서**로, 화면에는 **관련도 순**으로 보여 줍니다. | 노트·요약(정보 상한 = 장 끝)은 같은 장 원문 문단 뒤에 옵니다. 모델이 사건의 선후 관계를 올바르게 이해하게 하고, 사용자는 가장 관련 있는 근거를 먼저 보게 하려는 것입니다. |
+| 대화 기록 격리 | `answer.ask` | 이전 대화 중 **생성 당시 cutoff가 현재 cutoff 이하인 턴만**, 최근 4턴까지 모델에 보냅니다. | 진행도를 뒤로 돌렸을 때, 앞서 더 멀리 읽은 상태에서 나눈 대화가 컨텍스트에 남아 있으면 그것이 스포일러가 됩니다(메모리 스포일러). 턴마다 cutoff를 저장해 두어 걸러냅니다. |
 | 생성 직전 검사 | `llm.ClaudeGenerator.generate` | API 요청을 보내기 **직전에** `assert_safe`를 한 번 더 실행하고, 위반이면 요청 자체를 보내지 않고 예외를 냅니다. | 이 지점이 "미래 정보가 외부로 나가는" 마지막 관문입니다. 앞 단계가 모두 뚫려도 여기서 막습니다. |
-| 답변 생성 | `llm.ClaudeGenerator` | 시스템 프롬프트(근거만 사용, 미래 암시 금지, 근거 ID 인용, 추론 표시, 모르면 중립 문구)와 `<evidence>`로 감싼 근거, 질문을 Claude(`claude-haiku-5-5`)에 보냅니다. | LLM은 근거를 자연스러운 문장으로 엮는 역할만 맡깁니다. 무엇을 보여 줄지는 앞 단계의 코드가 정하므로, 모델이 아는 작품 지식으로 새는 것은 프롬프트 규칙과 사후 검증으로 막습니다. |
-| 출력 검증 | `verifier.verify` | ① 인용한 `[P0001]` 같은 ID가 실제 제공된 근거인지 ② cutoff 시점에 아직 접하지 않은 이름이 나오는지(질문에 사용자가 직접 쓴 이름은 제외) ③ "나중에 밝혀진다" 같은 미래 암시 표현이 있는지 검사합니다. | 프롬프트로 부탁하는 것만으로는 보장되지 않습니다. 코드로 검사해 실패하면 사유를 넣어 **1회 재생성**하고, 그래도 실패하면 중립 응답으로 바꿉니다. |
-| 중립 응답 | `pipeline.NEUTRAL_ANSWER` | 답할 수 없을 때는 항상 "현재 읽은 범위의 근거만으로는 확인할 수 없어요." 한 문장만 씁니다. | "스포일러라서 말할 수 없어요"라고 하면 미래에 중요한 무언가가 있다는 사실 자체가 새어 나갑니다. 근거가 없을 때와 막았을 때가 같은 문장이어야 합니다. |
-| 대체 경로 | `pipeline._extractive` | API 키가 없거나 호출이 실패하면 검색된 근거 문단을 그대로 보여 줍니다. | API 없이도 앱이 동작하고, 장애 때도 안전한(원문 그대로) 응답이 나갑니다. |
-| 로그 | `store.QueryLogger` | 질문, cutoff, 질문 유형, 인식한 인물, 근거 ID, 차단 ID, 모드, 검증 문제를 JSONL로 남깁니다. | 스포일러 사고가 났을 때 원인(어느 근거가 들어갔는지)을 되짚기 위해서입니다. |
+| 답변 생성 | `llm.ClaudeGenerator`, `prompts.py` | 시스템 프롬프트(근거만 사용, 관련 내용이 조금이라도 있으면 아는 만큼 답하고 이야기가 안 끝났다는 이유로 거절하지 않기, 미래 암시 금지, 근거 ID `P/N/S/G` 인용, 회상 시점 구분, 추론 표시, 관련 내용이 전혀 없을 때만 중립 문구)와 `<evidence>`로 감싼 근거, 유형별 답변 지시(`<answer_guide>`), 질문을 Claude(`claude-haiku-5-5`)에 보냅니다. 토큰은 `usage.jsonl`에 기록합니다. | LLM은 근거를 자연스러운 문장으로 엮는 역할만 맡깁니다. 무엇을 보여 줄지는 앞 단계의 코드가 정하므로, 모델이 아는 작품 지식으로 새는 것은 프롬프트 규칙과 사후 검증으로 막습니다. |
+| 출력 검증 | `verifier.verify` | ① 인용한 `[P0001]` 같은 ID가 실제 제공된 근거(또는 그 근거 본문이 인용한 ID)인지 ② cutoff 시점에 아직 접하지 않은 이름이 나오는지(질문에 사용자가 직접 쓴 이름은 제외) ③ "나중에 밝혀진다" 같은 미래 암시 표현이 있는지 검사합니다. | 프롬프트로 부탁하는 것만으로는 보장되지 않습니다. 코드로 검사해 실패하면 사유를 넣어 **1회 재생성**하고, 그래도 실패하면 중립 응답으로 바꿉니다. |
+| 중립 응답 | `prompts.NEUTRAL_ANSWER` | 답할 수 없을 때는 항상 "현재 읽은 범위의 근거만으로는 확인할 수 없어요." 한 문장만 씁니다. | "스포일러라서 말할 수 없어요"라고 하면 미래에 중요한 무언가가 있다는 사실 자체가 새어 나갑니다. 근거가 없을 때와 막았을 때가 같은 문장이어야 합니다. |
+| 대체 경로 | `answer._extractive` | API 키가 없거나 호출이 실패하면 노트·요약은 모두, 원문 문단은 관련도 상위 몇 개를 그대로 보여 줍니다. 첫 등장 질문은 "'X'는 N권 M장에서 처음 언급돼요."로 답합니다. | API 없이도 앱이 동작하고, 장애 때도 안전한(원문 그대로) 응답이 나갑니다. |
+| 로그 | `store.QueryLogger` | 질문, cutoff, 질문 유형·의도, 인식한 인물, 모르는 이름, 근거 ID와 채널·mention type, 차단 ID, 모드, 검증 문제를 JSONL로 남깁니다. | 스포일러 사고가 났을 때 원인(어느 근거가 들어갔는지)을 되짚기 위해서입니다. |
 
 ---
 
-## 4. 요약 생성 흐름 (`prepare`의 마지막 단계)
+## 4. 구간 요약 생성 흐름 (`prepare`의 마지막 단계)
 
-질의 때마다 만드는 것이 아니라 **미리 한 번 만들어 두는** 흐름입니다. 장 순서를 지키는 것이 핵심입니다.
+질의 때마다 만드는 것이 아니라 **미리 한 번 만들어 두는** 흐름입니다. 장 요약은 인물 사전 추출(장 순서) 때 이미 만들어졌으므로, 여기서는 10장 구간 요약만 만듭니다. 구간 순서를 지키는 것이 핵심입니다.
 
 ```mermaid
 flowchart TD
-    START(["장 1부터 순서대로"]) --> IN1["입력 = 이 장의 chunk<br/>+ 이전 장 요약 최대 3개"]
-    IN1 --> SAFE1["firewall.assert_safe<br/>입력이 이 장의 끝 이하인지 확인"]
-    SAFE1 --> GEN1["요약기 호출<br/>ClaudeSummarizer 또는 ExtractiveSummarizer"]
-    GEN1 --> CHK1{"verifier 통과?"}
-    CHK1 -->|"예"| REC1["장 요약 저장<br/>status = verified"]
+    START(["구간 1(1~10장)부터 순서대로"]) --> IN1["입력 = 이 구간의 장 요약 S<br/>+ 바로 앞 구간 요약(참고)"]
+    IN1 --> SAFE1["firewall.assert_safe<br/>입력이 이 구간 끝 이하인지 확인"]
+    SAFE1 --> GEN1["요약기 호출<br/>ClaudeSummarizer(--summarize) 또는 ExtractiveSummarizer"]
+    GEN1 --> CHK1{"verifier 통과?<br/>미래 이름 · 메타 표현 · 입력에 없는 ID"}
+    CHK1 -->|"예"| REC1["구간 요약 G 저장<br/>status = verified"]
     CHK1 -->|"아니오, 1회 재시도 후에도 실패"| FB1["추출식으로 대체<br/>status = fallback, 사유 기록"]
     FB1 --> REC1
-    REC1 --> ENDBOOK{"이 장이 권의 마지막?"}
-    ENDBOOK -->|"예"| BOOK["권 요약<br/>입력 = 그 권의 장 요약들만"]
-    ENDBOOK -->|"아니오"| NEXT
-    BOOK --> NEXT["다음 장"]
+    REC1 --> NEXT["다음 구간"]
     NEXT --> START
 ```
 
 - **재개 가능**: 레코드마다 파일에 저장하고, 이미 있는 유효한 레코드는 건너뜁니다.
-- **자동 폐기**: 저장된 원문 해시가 현재 원문과 다르면(원문 수정) 그 레코드와 이후 레코드를 폐기합니다.
+- **자동 폐기**: 저장된 입력 해시가 현재 입력(장 요약 텍스트 + 사전 지문)과 다르면 그 구간을 다시 만듭니다.
 - **업그레이드**: 이전에 추출식으로 만든 레코드는 Claude로 다시 실행하면 교체됩니다.
+- **비용**: `prepare --dry-run`이 Claude 구간 요약의 예상 토큰·비용을 보여 줍니다(『무정』 13구간 약 $0.011).
 
 ---
 
@@ -266,7 +276,7 @@ flowchart LR
 | `app.py` | 채팅 UI, 읽은 위치 선택, 대화 기록, 근거 표시, 사전 상태 표시 | Streamlit |
 | `run_app.bat` | 더블클릭 실행: `prepare` 후 앱 시작 | Windows 배치 파일 |
 | `config.py` | `.env` 로드(API 키, 소설 경로), 작품별 파생 데이터 경로 | 환경 변수 |
-| `models.py` | `Paragraph`, `Chapter`, `Chunk`, `Progress`, `Turn` 자료구조 | dataclass |
+| `models.py` | `Paragraph`, `Chapter`, `Chunk`(근거 공통: 위치, 종류 P/N/S/G, 채널·mention type), `Progress`, `Turn` 자료구조 | dataclass |
 | `text.py` | 한국어 단어 분리, 조사 제거 | 정규식, 규칙 기반(형태소 분석기 없음) |
 | `corpus.py` | 장 제목 인식·자동 분할, 원문 파싱, sequence 부여, chunking | 규칙 기반 파서, 정규식 |
 | `prepare.py` | 소설 준비 명령: 구조 확인 → 임베딩 → 사전 추출 → 요약 생성, 이어서 하기, `--dry-run` | CLI |
@@ -274,16 +284,17 @@ flowchart LR
 | `characters.py` | 인물 사전 조회: 시점별 이름 인식, 등장·공동 등장 문단, 정체 공개 묶음, 장별 노트 | 시점 인식(time-aware) 사전, union-find식 묶음, 최장 일치 |
 | `embeddings.py` | OpenAI 임베더(배치·재시도), 테스트용 가짜 임베더 | OpenAI `text-embedding-3-small`, 지수 백오프 재시도 |
 | `index.py` | 문단 임베딩 인덱스(Chroma), BM25 인덱스, pre-filter | Chroma `where` 필터, `text_hash` 무효화, BM25, 이분 탐색 |
-| `retriever.py` | 채널 하이브리드 검색, 인물 사전 조회, 첫 등장, 최근 장면 | RRF(k=60), 인물 가산점, 채널 대체 |
+| `retriever.py` | 채널 검색(dense·bm25 RRF, 인물 사전 dict), 첫 등장, 앞뒤 문단, 최근 장면 | RRF(k=60), 인물 가산점, 후보 집합 + 코사인 순위, 채널 대체 |
 | `names.py` | 질문 속 이름 인식, 모르는 이름 제안 | 최장 일치, 자모 편집거리, 시점별 본문 어휘 |
 | `intents.py` | 질문 의도 분류 | 예시 질문 임베딩 k-NN(Chroma `intents`), 유사도 가중 투표, 키워드 대체 |
 | `router.py` | 질문 유형 판별 | 인물 수 × 의도 결정표 |
 | `firewall.py` | 진행도 경계 강제의 단일 지점 | 메타데이터 검사, 중복 제거 |
-| `summaries.py` | 장·권 요약 생성·캐시·조회 | 시점별 순차 생성, 계층적 요약, 누적 해시 |
+| `summaries.py` | 장 요약(사전 추출 결과), 10장 구간 요약 생성·캐시·조회 | 구간 순차 생성, 계층적 요약, 입력 해시 |
 | `build_summaries.py` | 위 생성의 실행 명령 | CLI, 이어서 하기 |
-| `llm.py` | Claude 호출, 시스템 프롬프트, 근거 포맷 | Anthropic SDK, `claude-haiku-5-5` |
+| `llm.py` | Claude 답변 호출, 토큰 기록 | Anthropic SDK, `claude-haiku-5-5` |
+| `prompts.py` | 답변·구간 요약 프롬프트, 유형별 답변 지시, 근거 포맷 | 프롬프트 템플릿 |
 | `verifier.py` | 출력·요약 검증 | 정규식, 금지어 사전, 시점별 이름 목록 |
-| `pipeline.py` | 위 전부를 잇는 질의 흐름, 대체 경로, 로그 | 오케스트레이션 |
+| `answer.py` | 위 전부를 잇는 질의 흐름: 유형별 근거, 모르는 이름 고정 문구, 대체 경로, 로그 (옛 `pipeline.py`) | 오케스트레이션 |
 | `store.py` | 진행도 저장, 질의 로그 | JSON, JSONL |
 | `usage.py` | API 토큰 사용량 기록, `--dry-run` 토큰·비용 어림 | JSONL, 글자 수 기반 어림 |
 | `cli.py` | 명령줄 질의 | argparse |

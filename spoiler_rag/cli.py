@@ -9,9 +9,10 @@ from __future__ import annotations
 import argparse
 import sys
 
-from .config import CHARACTERS_PATH, LOG_PATH, NOVEL_PATH, SUMMARIES_PATH
+from .config import CHARACTERS_PATH, LOG_PATH, NOVEL_PATH, SUMMARIES_PATH, USAGE_LOG_PATH
+from .usage import UsageLogger
 from .llm import DEFAULT_MODEL, try_create_claude
-from .pipeline import SpoilerSafeRAG
+from .answer import SpoilerSafeRAG
 
 
 def main() -> None:
@@ -26,7 +27,7 @@ def main() -> None:
 
     generator = None
     if not args.no_llm:
-        generator, reason = try_create_claude(args.model)
+        generator, reason = try_create_claude(args.model, usage=UsageLogger(USAGE_LOG_PATH))
         if generator is None:
             print(f"[알림] {reason} 검색 결과만 표시합니다.\n")
 
@@ -38,7 +39,7 @@ def main() -> None:
     print(answer.text)
     if answer.note:
         print(f"\n[참고] {answer.note}")
-    print("\n근거:", ", ".join(f"{c.chunk_id}({c.location_label})" for c in answer.evidence) or "없음")
+    print("\n근거:", ", ".join(f"{c.chunk_id}({c.location_label}, {'+'.join(c.channels)})" for c in answer.evidence) or "없음")
 
 
 if __name__ == "__main__":

@@ -47,8 +47,10 @@ class RecordingGenerator:
         self.calls: list[dict] = []
         self.reply = reply
 
-    def generate(self, *, question, progress_label, cutoff, evidence, history, feedback=None):
-        self.calls.append({"cutoff": cutoff, "evidence": list(evidence), "history": list(history)})
+    def generate(self, *, question, progress_label, cutoff, evidence, history, feedback=None, guide=""):
+        self.calls.append(
+            {"cutoff": cutoff, "evidence": list(evidence), "history": list(history), "question": question, "guide": guide}
+        )
         if self.reply is not None:
             return self.reply
         return f"근거에 따르면 다음과 같아요. [{evidence[0].chunk_id}]"
@@ -168,7 +170,7 @@ def test_first_appearance_after_reveal_uses_the_revealed_name(rag):
     answer = rag.ask("카이든은 처음 어디서 나왔어?", rag.progress_for(2, 4), use_llm=False)
     assert answer.query_type is QueryType.FIRST
     assert answer.text.startswith("'카이든'은 1권 1장에서 처음 언급돼요.")
-    assert [c.chunk_id for c in answer.evidence] == ["P0005"]
+    assert answer.evidence[0].chunk_id == "P0005"  # 첫 등장 문단이 맨 앞, 이어서 앞뒤 문단·RRF
 
 
 def test_revealed_alias_still_routes_as_character_question(rag):

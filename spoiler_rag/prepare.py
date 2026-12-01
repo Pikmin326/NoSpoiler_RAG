@@ -4,7 +4,7 @@
     python -m spoiler_rag.prepare --dry-run                        # API를 부르지 않고 예상 토큰·비용만 출력
     python -m spoiler_rag.prepare --embed                          # 문단·의도 예시 임베딩(Chroma) 생성 (OpenAI, 비용 발생)
     python -m spoiler_rag.prepare --extract --until 5              # 인물 사전을 앞 5개 장까지 추출 (Claude, 비용 발생)
-    python -m spoiler_rag.prepare --summarize                      # 요약을 Claude로 생성 (비용 발생, 없으면 추출식)
+    python -m spoiler_rag.prepare --summarize                      # 10장 구간 요약을 Claude로 생성 (비용 발생, 없으면 추출식)
     python -m spoiler_rag.prepare --novel data/novels/내소설.txt    # 다른 소설
     python -m spoiler_rag.prepare --novel data/novels/mujeong --no-llm  # 나뉜 파일(PDF·txt)이 든 폴더, 구조만 확인
     python -m spoiler_rag.prepare --rebuild                        # 사전·요약·임베딩을 처음부터 다시
@@ -14,8 +14,9 @@
 - 임베딩 `--embed`: 캐시가 없으면 앱은 BM25만으로 검색한다.
 - 인물 사전 `--extract`(`--until N`): 장 순서 추출(`extraction.py`), 장마다 저장·이어서 하기. 손으로 만든 사전
   (`SPOILER_RAG_CHARACTERS`, 샘플 소설은 `data/sample_characters.json`)을 쓰면 추출하지 않는다.
-- 요약 `--summarize`: 없으면 추출식 요약. 사전이 바뀌면 요약 캐시가 무효가 되므로, 앱을 켤 때마다 Claude 요약이
-  다시 돌지 않도록 기본값을 추출식으로 둔다.
+- 요약: 장 요약은 인물 사전의 추출 결과를 쓴다(없는 장은 추출식). 10장 구간 요약은 `--summarize`면 Claude,
+  아니면 추출식. 사전이 바뀌면 구간 요약 캐시가 무효가 되므로, 앱을 켤 때마다 Claude 요약이 다시 돌지 않도록
+  기본값을 추출식으로 둔다. `--dry-run`은 Claude 구간 요약의 예상 비용도 보여 준다.
 """
 
 from __future__ import annotations
@@ -41,7 +42,9 @@ from .index import DenseIndex, UnsafeIndexPathError, check_index_path
 from .intents import INTENTS, IntentIndex, load_examples
 from .llm import DEFAULT_MODEL
 from .sources import load_source
-from .summaries import ExtractiveSummarizer, Summarizer, try_create_summarizer
+from .answer import load_sources
+from .prompts import SUMMARY_SYSTEM_PROMPT, build_summary_prompt, format_evidence
+from .summaries import DerivedBuilder, ExtractiveSummarizer, Summarizer, SummaryStore, try_create_summarizer
 from .usage import UsageLogger, describe_cost, estimate_tokens
 
 STRUCTURE_LABELS = {
@@ -185,6 +188,41 @@ def embed_intents(paths: NovelPaths, model: str, run: bool, dry_run: bool, examp
     return True
 
 
+def estimate_summaries(paths: NovelPaths, characters: Path | None, model: str, rebuild: bool) -> None:
+    """Claude 구간 요약의 예상 토큰·비용 (API 호출 없음). 입력 = 그 구간 장 요약 + 앞 구간 요약 + 지시문."""
+    corpus, chunks, chars = load_sources(paths.novel, characters)
+    store = SummaryStore() if rebuild else SummaryStore.load(paths.summaries)
+    builder = DerivedBuilder(corpus, chunks, chars, _ClaudeLike(), store)
+    todo = builder.pending()
+    from_dict = len(chars.chapter_summary_list)
+    print(
+        f"[구간 요약] 장 {len(corpus.chapters)}개(사전의 장 요약 {from_dict}개) · 구간 {len(builder.segments)}개 · "
+        f"Claude로 새로 만들 구간 {len(todo)}개"
+    )
+    if not todo:
+        return
+    prompts = [
+        SUMMARY_SYSTEM_PROMPT + build_summary_prompt(seg.label, format_evidence(ev), ["x" * 600], None)
+        for seg, ev in todo
+    ]
+    tokens_in = estimate_tokens(prompts)
+    tokens_out = estimate_tokens(["가" * 700] * len(todo))  # 5~8문장 + 인용, 넉넉히
+    print(
+        f"  예상: 입력 약 {tokens_in:,} 토큰 · 출력 약 {tokens_out:,} 토큰 (검증 실패 시 재생성 1회 별도) · "
+        f"{describe_cost(model, tokens_in, tokens_out)}"
+    )
+    print("  Claude 구간 요약은 `--summarize`를 붙였을 때만 만듭니다. 없으면 추출식(장 요약 첫 문장 모음)을 씁니다.")
+
+
+class _ClaudeLike:
+    """예상치 계산용: 추출식 레코드도 다시 만들 대상으로 세게 하는 이름뿐인 요약기."""
+
+    model = "claude"
+
+    def summarize(self, task, feedback=None):  # pragma: no cover - 호출되지 않는다
+        raise RuntimeError("dry-run")
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(description="소설 준비: 구조 인식 + 문단 임베딩 + 요약 생성")
@@ -195,7 +233,7 @@ def main() -> None:
     p.add_argument("--dry-run", action="store_true", help="API를 부르지 않고 예상 토큰·비용만 출력")
     p.add_argument("--extract", action="store_true", help="인물 사전을 장 순서로 추출한다 (Claude API, 비용 발생)")
     p.add_argument("--until", type=int, help="사전 추출을 앞에서 N번째 장까지만")
-    p.add_argument("--summarize", action="store_true", help="요약을 Claude로 생성한다 (비용 발생, 없으면 추출식)")
+    p.add_argument("--summarize", action="store_true", help="10장 구간 요약을 Claude로 생성한다 (비용 발생, 없으면 추출식)")
     p.add_argument("--no-llm", action="store_true", help="Claude를 쓰지 않음 (--extract·--summarize 무시)")
     p.add_argument("--rebuild", action="store_true", help="요약·임베딩(과 --extract면 사전)을 처음부터 다시 생성")
     args = p.parse_args()
@@ -229,19 +267,21 @@ def main() -> None:
             rebuild=args.rebuild and args.extract,
         )
     print()
+    characters = paths.characters if paths.characters.exists() else None
+    if args.dry_run or (args.summarize and not args.no_llm):
+        estimate_summaries(paths, characters, args.model, args.rebuild)
     if args.dry_run:
-        print("[요약] --dry-run: 이 단계는 건너뜁니다 (Claude 호출·캐시 저장 없음).")
+        print("  --dry-run: Claude를 호출하지 않았고 요약 캐시도 저장하지 않았습니다.")
         return
 
-    # 3) 요약 (사전이 바뀌었으면 사전 지문이 달라져 자동으로 다시 만든다)
+    # 3) 구간 요약 (장 요약·사전이 바뀌었으면 입력 해시가 달라져 자동으로 다시 만든다)
     summarizer: Summarizer = ExtractiveSummarizer()
     if args.summarize and not args.no_llm:
-        created, reason = try_create_summarizer(args.model)
+        created, reason = try_create_summarizer(args.model, usage=UsageLogger(USAGE_LOG_PATH))
         if created is None:
             print(f"[알림] 요약은 추출식으로 만듭니다: {reason}")
         else:
             summarizer = created
-    characters = paths.characters if paths.characters.exists() else None
     build_summaries(paths.novel, characters, paths.summaries, summarizer, args.rebuild)
     print("\n준비 완료. 앱 실행: run_app.bat 또는 .\\.conda\\python.exe -m streamlit run app.py")
     if paths.novel != PATHS.novel:

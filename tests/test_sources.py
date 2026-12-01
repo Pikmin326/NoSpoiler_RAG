@@ -6,7 +6,7 @@ import pytest
 
 from spoiler_rag.config import paths_for
 from spoiler_rag.corpus import load_novel
-from spoiler_rag.pipeline import SpoilerSafeRAG
+from spoiler_rag.answer import SpoilerSafeRAG
 from spoiler_rag.sources import (
     fix_wide_spacing,
     is_divider,

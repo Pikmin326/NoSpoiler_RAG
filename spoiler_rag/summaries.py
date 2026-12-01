@@ -1,16 +1,14 @@
-"""시점별 파생 데이터: 장 요약, 권 요약 (명세서 Phase 3).
+"""시점별 요약: 장 요약 `S####`과 10장 구간 요약 `G###` (CLAUDE.md §5.3).
 
-가장 위험한 ingest 패턴은 "전체 소설을 한 번에 넣고 장별 요약을 만들라"고 하는 것이다.
-모델이 미래를 알고 있어 앞부분 요약에 정체 공개·후속 결과가 섞인다. 그래서 여기서는
+- **장 요약**(`S` + 작품 안 장 순번 4자리): 인물 사전 추출 결과(`characters.json`의 `chapter_summaries`)를 그대로 쓴다.
+  사전에 없는 장(사전 없음·추출 누락, 『무정』 12장)은 API 없이 그 장 원문 문장을 골라 만든다(추출식). 캐시하지 않는다.
+- **구간 요약**(`G` + 구간 순번 3자리): 장 `SEGMENT_CHAPTERS`(10)개마다, 그 구간의 장 요약만 입력으로 만든다(계층 요약).
+  Claude(`prepare --summarize`) 또는 추출식. 캐시 `summaries.json`.
 
-    장을 순서대로 처리하고, 각 단계의 입력을 "그 장까지의 원문 + 이전 단계의 파생 데이터"로 제한한다.
-
-모든 레코드는 입력으로 허용한 최대 sequence(`generation_scope_end`), 근거 chunk ID, 모델·프롬프트
-버전, 원문 해시를 가진다. 원문이 바뀌면 해시가 달라져 오래된 캐시는 버려진다.
-파생 레코드는 `Chunk`로 변환되어 검색 결과와 같은 firewall·검증기를 통과한다.
-
-v2 단계 2에서 인물 상태 스냅샷을 없앴다. 인물 중심 정보는 인물 사전의 장별 노트(`characters.json`)가 맡는다.
-(v2 계획: 장 요약도 사전 추출 결과를 쓰고, 여기서는 10장 구간 요약만 만든다.)
+가장 위험한 패턴은 "소설 전체를 한 번에 넣고 요약하라"다. 모델이 미래를 알아 앞부분 요약에 결과가 섞인다.
+그래서 구간 요약의 입력은 그 구간 장 요약(+ 바로 앞 구간 요약)뿐이고, 정보 상한(`generation_scope_end`) = 구간 마지막 장
+끝 문단이다. 레코드는 근거 ID·모델·프롬프트 버전·입력 해시를 가진다. 입력(장 요약·사전)이 바뀌면 해시가 달라져 다시 만든다.
+요약은 `Chunk`로 바뀌어 원문과 같은 firewall·검증기를 통과한다(sequence_end = 정보 상한).
 """
 
 from __future__ import annotations
@@ -23,32 +21,119 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Protocol
 
-from . import firewall
-from .corpus import Corpus
+from . import config, firewall
 from .characters import CharacterDict
-from .llm import DEFAULT_MODEL, format_evidence, try_create_claude
-from .models import Chunk
+from .corpus import Corpus
+from .llm import DEFAULT_MODEL, try_create_claude
+from .prompts import SUMMARY_SYSTEM_PROMPT, build_summary_prompt, format_evidence
+from .models import CHAPTER_SUMMARY, SEGMENT_SUMMARY, Chapter, Chunk
+from .usage import UsageLogger
 from .verifier import CITATION, verify
 
-PROMPT_VERSION = "summary-v1"
+PROMPT_VERSION = "segment-v1"
 
-CHAPTER = "chapter_summary"
-BOOK = "book_summary"
-KINDS = (CHAPTER, BOOK)
-_ID_PREFIX = {CHAPTER: "S", BOOK: "B"}
+CHAPTER = CHAPTER_SUMMARY
+SEGMENT = SEGMENT_SUMMARY
+KINDS = (SEGMENT,)  # 캐시에 저장하는 종류. 장 요약은 사전에서 오므로 저장하지 않는다.
 
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?…])\s+")
 
 
-# ------------------------------------------------------------------ record
+def _sentences(text: str) -> list[str]:
+    return [s.strip() for chunk in text.split("\n") for s in _SENTENCE_SPLIT.split(chunk) if s.strip()]
+
+
+def _spread_indices(n: int, limit: int) -> list[int]:
+    if n <= limit:
+        return list(range(n))
+    step = (n - 1) / max(limit - 1, 1)
+    return sorted({round(i * step) for i in range(limit)})
+
+
+# ------------------------------------------------------------ 장 요약 (S)
+
+
+def chapter_summary_id(ordinal: int) -> str:
+    return f"S{ordinal:04d}"
+
+
+def extractive_chapter_text(paragraphs: list[Chunk], lines: int = 5) -> str:
+    """API 없이: 장 안 문단을 고르게 골라 첫 문장에 근거 ID를 붙인다."""
+    out = []
+    for i in _spread_indices(len(paragraphs), lines):
+        c = paragraphs[i]
+        if sents := _sentences(c.text):
+            out.append(f"- {sents[0]} [{c.chunk_id}]")
+    return "\n".join(out)
+
+
+def chapter_summary_chunks(corpus: Corpus, paragraphs: list[Chunk], characters: CharacterDict) -> list[Chunk]:
+    """장마다 요약 근거 하나. 사전의 장 요약이 있으면 그것, 없으면 추출식. sequence_end = 그 장 끝(정보 상한)."""
+    from_dict = {s.chapter: s for s in characters.chapter_summary_list}
+    out: list[Chunk] = []
+    for ordinal, ch in enumerate(corpus.chapters, 1):
+        s = from_dict.get((ch.book_number, ch.chapter_number))
+        if s is not None and s.text.strip():
+            # 사전과 원문 구조가 어긋나도 더 늦은 쪽을 상한으로 둔다(이르게 보여 주는 쪽으로 틀리지 않게).
+            text, end = s.text.strip(), max(s.seq, ch.sequence_end)
+        else:
+            inside = [p for p in paragraphs if ch.sequence_start <= p.sequence_start and p.sequence_end <= ch.sequence_end]
+            text, end = extractive_chapter_text(inside), ch.sequence_end
+        if not text:
+            continue
+        out.append(
+            Chunk(
+                chunk_id=chapter_summary_id(ordinal),
+                text=text,
+                series_id=corpus.series_id,
+                book_number=ch.book_number,
+                chapter_number=ch.chapter_number,
+                sequence_start=ch.sequence_start,
+                sequence_end=end,
+                content_type=CHAPTER,
+                location=f"{ch.label} 요약",
+            )
+        )
+    return out
+
+
+# ----------------------------------------------------------- 구간 (G)
+
+
+@dataclass(frozen=True)
+class Segment:
+    index: int  # 1부터
+    chapters: tuple[Chapter, ...]
+
+    @property
+    def record_id(self) -> str:
+        return f"G{self.index:03d}"
+
+    @property
+    def scope_end(self) -> int:
+        return self.chapters[-1].sequence_end
+
+    @property
+    def label(self) -> str:
+        first, last = self.chapters[0], self.chapters[-1]
+        if first.book_number == last.book_number:
+            return f"{first.book_number}권 {first.chapter_number}~{last.chapter_number}장"
+        return f"{first.label}~{last.label}"
+
+
+def segments_of(corpus: Corpus, size: int = config.SEGMENT_CHAPTERS) -> list[Segment]:
+    """작품의 장을 순서대로 `size`개씩 묶는다(권 경계와 상관없이). 마지막 구간은 더 짧을 수 있다."""
+    chapters = list(corpus.chapters)
+    return [Segment(i // size + 1, tuple(chapters[i : i + size])) for i in range(0, len(chapters), size)]
 
 
 @dataclass
 class DerivedRecord:
     record_id: str
     kind: str
-    book_number: int
-    chapter_number: int  # 권 요약이면 그 권의 마지막 장
+    label: str  # "1권 1~10장"
+    book_number: int  # 구간 마지막 장
+    chapter_number: int
     sequence_start: int
     sequence_end: int
     text: str
@@ -61,18 +146,12 @@ class DerivedRecord:
     created_at: str
     issues: list[str] = field(default_factory=list)
 
-    @property
-    def key(self) -> tuple:
-        return (self.kind, self.book_number, self.chapter_number)
-
     def location(self) -> str:
-        if self.kind == BOOK:
-            return f"{self.book_number}권 전체 요약"
-        return f"{self.book_number}권 {self.chapter_number}장 요약"
+        return f"{self.label} 구간 요약"
 
     def as_chunk(self, series_id: str) -> Chunk:
         # 레코드가 담을 수 있는 정보의 상한은 generation_scope_end다. 이를 chunk의 sequence_end로 쓰면
-        # 일반 원문 chunk와 똑같이 firewall의 `sequence_end <= cutoff` 검사를 받는다.
+        # 원문 문단과 똑같이 firewall의 `sequence_end <= cutoff` 검사를 받는다.
         return Chunk(
             chunk_id=self.record_id,
             text=self.text,
@@ -87,33 +166,28 @@ class DerivedRecord:
 
 
 class SummaryStore:
-    """파생 레코드 저장소 (JSON 파일 캐시)."""
+    """구간 요약 저장소 (JSON 파일 캐시)."""
 
     def __init__(self, records: list[DerivedRecord] | None = None):
-        self._by_key: dict[tuple, DerivedRecord] = {}
+        self._by_id: dict[str, DerivedRecord] = {}
         for r in records or []:
-            self._by_key[r.key] = r
+            self._by_id[r.record_id] = r
 
     @property
     def records(self) -> list[DerivedRecord]:
-        return sorted(self._by_key.values(), key=lambda r: (r.generation_scope_end, r.kind, r.record_id))
+        return sorted(self._by_id.values(), key=lambda r: (r.generation_scope_end, r.record_id))
 
     def __len__(self) -> int:
-        return len(self._by_key)
+        return len(self._by_id)
 
-    def get(self, kind: str, book: int, chapter: int) -> DerivedRecord | None:
-        return self._by_key.get((kind, book, chapter))
+    def get(self, record_id: str) -> DerivedRecord | None:
+        return self._by_id.get(record_id)
 
     def put(self, record: DerivedRecord) -> None:
-        self._by_key[record.key] = record
+        self._by_id[record.record_id] = record
 
     def remove(self, record: DerivedRecord) -> None:
-        self._by_key.pop(record.key, None)
-
-    def next_id(self, kind: str) -> str:
-        prefix = _ID_PREFIX[kind]
-        used = [int(r.record_id[1:]) for r in self._by_key.values() if r.record_id.startswith(prefix)]
-        return f"{prefix}{max(used, default=0) + 1:04d}"
+        self._by_id.pop(record.record_id, None)
 
     @classmethod
     def load(cls, path: str | Path | None) -> "SummaryStore":
@@ -121,21 +195,15 @@ class SummaryStore:
             return cls()
         try:
             raw = json.loads(Path(path).read_text(encoding="utf-8"))
-            # 예전 캐시의 인물 스냅샷(character_snapshot)은 버린다.
-            return cls(
-                [
-                    DerivedRecord(**{k: v for k, v in r.items() if k != "character_id"})
-                    for r in raw.get("records", [])
-                    if r.get("kind") in KINDS
-                ]
-            )
+            # 예전 캐시의 장·권 요약과 인물 스냅샷(v2 단계 4까지)은 버린다.
+            return cls([DerivedRecord(**r) for r in raw.get("records", []) if r.get("kind") in KINDS])
         except (ValueError, TypeError, KeyError):
             return cls()  # 깨진 캐시는 없는 것으로 보고 다시 만든다.
 
     def save(self, path: str | Path) -> None:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"version": 1, "records": [asdict(r) for r in self.records]}
+        payload = {"version": 2, "records": [asdict(r) for r in self.records]}
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(path)
@@ -146,10 +214,9 @@ class SummaryStore:
 
 @dataclass
 class Task:
-    kind: str
-    label: str  # "1권 2장" 등
-    evidence: list[Chunk]
-    context: list[str] = field(default_factory=list)  # 이전 시점의 파생 텍스트(참고용)
+    label: str  # "1권 1~10장"
+    evidence: list[Chunk]  # 구간의 장 요약
+    context: list[str] = field(default_factory=list)  # 바로 앞 구간 요약(참고용, 이미 읽은 내용)
 
 
 class Summarizer(Protocol):
@@ -158,79 +225,26 @@ class Summarizer(Protocol):
     def summarize(self, task: Task, feedback: str | None = None) -> str: ...
 
 
-def _sentences(text: str) -> list[str]:
-    return [s.strip() for chunk in text.split("\n") for s in _SENTENCE_SPLIT.split(chunk) if s.strip()]
-
-
-def _spread_indices(n: int, limit: int) -> list[int]:
-    if n <= limit:
-        return list(range(n))
-    step = (n - 1) / max(limit - 1, 1)
-    return sorted({round(i * step) for i in range(limit)})
-
-
 class ExtractiveSummarizer:
-    """API 없이 쓰는 기본 요약기: 허용 범위 안의 원문 문장을 그대로 골라 근거 ID를 붙인다."""
+    """API 없이 쓰는 기본 요약기: 장 요약마다 첫 문장을 골라 장 요약 ID를 붙인다."""
 
     model = "extractive"
 
-    def __init__(self, chapter_lines: int = 5):
-        self.chapter_lines = chapter_lines
-
     def summarize(self, task: Task, feedback: str | None = None) -> str:
-        if task.kind == CHAPTER:
-            idx = _spread_indices(len(task.evidence), self.chapter_lines)
-            lines = []
-            for i in idx:
-                c = task.evidence[i]
-                if sents := _sentences(c.text):
-                    lines.append(f"- {sents[0]} [{c.chunk_id}]")
-            return "\n".join(lines)
-
-        # BOOK: 근거는 장 요약이다. 각 장 요약의 첫 줄만 이어 붙인다.
         lines = []
         for c in task.evidence:
-            first = next((ln for ln in c.text.splitlines() if ln.strip()), "")
+            first = next((s for s in _sentences(CITATION.sub("", c.text)) if s.strip("- ")), "")
             if first:
-                lines.append(first)
+                lines.append(f"- {first.lstrip('- ').strip()} [{c.chunk_id}]")
         return "\n".join(lines)
 
 
-SUMMARY_SYSTEM_PROMPT = """역할: 소설의 특정 시점까지의 내용을 정리하는 요약가
-
-규칙:
-1. <evidence>와 <context>에 있는 내용만 사용한다. 작품에 대한 사전 지식은 쓰지 않는다.
-2. 지정된 시점 이후에 일어나는 일, 결과, 정체 공개, 사건의 훗날 의미를 암시하거나 추측하지 않는다.
-3. 근거에 나오지 않은 이름과 사실을 만들지 않는다. 인물의 동기나 관계를 근거 이상으로 단정하지 않는다.
-4. 원문에 명시된 사실과 추론을 구분한다. 추론은 "(추론)"이라고 표시한다.
-5. 각 문장·항목 뒤에 근거 ID를 [P0001] 형식으로 붙인다. <evidence>와 <context>에 나온 ID만 쓴다.
-6. "나중에 밝혀진다", "결말", "후반부" 같은 미래를 암시하는 표현을 쓰지 않는다.
-7. 한국어로, 지정된 분량에 맞춰 간결하게 쓴다."""
-
-
-def _build_prompt(task: Task, feedback: str | None) -> str:
-    if task.kind == CHAPTER:
-        goal = f"{task.label}의 내용을 3~5문장으로 요약하라. 사건의 순서를 지키고, 이 장에서 새로 알게 된 사실을 중심으로 쓴다."
-        ctx_title = "이전 장 요약 (흐름 참고용, 이미 읽은 내용)"
-    else:
-        goal = f"{task.label}을 5~8문장으로 요약하라. 입력은 장 요약들이며, 큰 사건의 흐름만 남긴다."
-        ctx_title = "참고"
-
-    parts = []
-    if task.context:
-        parts.append(f"<context title=\"{ctx_title}\">\n" + "\n\n".join(task.context) + "\n</context>")
-    parts.append(f"<evidence>\n{format_evidence(task.evidence)}\n</evidence>")
-    if feedback:
-        parts.append(f"<revision_note>이전 초안이 검증을 통과하지 못했다: {feedback}\n규칙을 지켜 다시 작성하라.</revision_note>")
-    parts.append(f"<task>{goal}</task>")
-    return "\n\n".join(parts)
-
-
 class ClaudeSummarizer:
-    def __init__(self, client, model: str = DEFAULT_MODEL, effort: str = "low"):
+    def __init__(self, client, model: str = DEFAULT_MODEL, effort: str = "low", usage: UsageLogger | None = None):
         self.client = client
         self.model = model
         self.effort = effort
+        self.usage = usage
 
     def summarize(self, task: Task, feedback: str | None = None) -> str:
         response = self.client.messages.create(
@@ -238,18 +252,20 @@ class ClaudeSummarizer:
             max_tokens=4000,
             system=SUMMARY_SYSTEM_PROMPT,
             output_config={"effort": self.effort},
-            messages=[{"role": "user", "content": _build_prompt(task, feedback)}],
+            messages=[{"role": "user", "content": build_summary_prompt(task.label, format_evidence(task.evidence), task.context, feedback)}],
         )
+        if self.usage is not None and getattr(response, "usage", None) is not None:
+            self.usage.record("summary:segment", self.model, response.usage.input_tokens, response.usage.output_tokens)
         if response.stop_reason == "refusal":
             raise RuntimeError("모델이 요청을 거절했습니다.")
         return "".join(b.text for b in response.content if b.type == "text").strip()
 
 
-def try_create_summarizer(model: str = DEFAULT_MODEL) -> tuple[Summarizer | None, str]:
+def try_create_summarizer(model: str = DEFAULT_MODEL, usage: UsageLogger | None = None) -> tuple[Summarizer | None, str]:
     generator, reason = try_create_claude(model)
     if generator is None:
         return None, reason
-    return ClaudeSummarizer(generator.client, model), ""
+    return ClaudeSummarizer(generator.client, model, usage=usage), ""
 
 
 # ------------------------------------------------------------------ builder
@@ -264,7 +280,7 @@ class BuildReport:
 
 
 class DerivedBuilder:
-    """장 순서대로 파생 레코드를 만든다. 이미 있는 유효한 레코드는 건너뛴다(재개 가능)."""
+    """구간 순서대로 구간 요약을 만든다. 이미 있는 유효한 레코드는 건너뛴다(재개 가능)."""
 
     def __init__(
         self,
@@ -273,42 +289,34 @@ class DerivedBuilder:
         characters: CharacterDict,
         summarizer: Summarizer,
         store: SummaryStore,
-        context_chapters: int = 3,
+        segment_chapters: int = config.SEGMENT_CHAPTERS,
     ):
         self.corpus = corpus
         self.characters = characters
         self.summarizer = summarizer
         self.store = store
-        self.context_chapters = context_chapters
-        self.chunks = sorted((c for c in chunks if c.has_position_metadata), key=lambda c: c.sequence_start)
-        self._raw = {c.chunk_id: c for c in self.chunks}
-        self._hash_at = self._cumulative_hashes()
+        paragraphs = sorted((c for c in chunks if c.has_position_metadata), key=lambda c: c.sequence_start)
+        self.chapter_chunks = chapter_summary_chunks(corpus, paragraphs, characters)
+        self.segments = segments_of(corpus, segment_chapters)
 
-    # -- 원문 해시: 사전 지문 + scope_end까지의 모든 chunk 텍스트에 대한 누적 해시
-    def _cumulative_hashes(self) -> dict[int, str]:
-        out: dict[int, str] = {}
-        # 사전이 바뀌면(예: 추출을 다시 실행) 검증 기준(미래 이름)이 달라지므로 캐시를 새로 만든다.
+    def inputs(self, segment: Segment) -> list[Chunk]:
+        """구간 요약의 입력: 그 구간 장들의 장 요약."""
+        keys = {(ch.book_number, ch.chapter_number) for ch in segment.chapters}
+        return [c for c in self.chapter_chunks if (c.book_number, c.chapter_number) in keys]
+
+    def source_hash(self, segment: Segment, evidence: list[Chunk]) -> str:
+        # 입력 텍스트와 사전 지문(검증 기준인 미래 이름이 사전에서 온다)이 같으면 같은 요약이다.
         h = hashlib.sha1(self.characters.fingerprint().encode())
-        it = iter(self.chunks)
-        pending = next(it, None)
-        for ch in self.corpus.chapters:
-            while pending is not None and pending.sequence_end <= ch.sequence_end:
-                h.update(pending.text.encode("utf-8"))
-                h.update(b"\0")
-                pending = next(it, None)
-            out[ch.sequence_end] = h.copy().hexdigest()[:16]
-        return out
+        h.update(f"{segment.record_id}:{segment.scope_end}".encode())
+        for c in evidence:
+            h.update(f"\0{c.chunk_id}\0{c.text}".encode("utf-8"))
+        return h.hexdigest()[:16]
 
-    def _is_stale(self, r: DerivedRecord) -> bool:
-        try:
-            ch = self.corpus.chapter(r.book_number, r.chapter_number)
-        except KeyError:
+    def _is_stale(self, r: DerivedRecord, current: dict[str, tuple[Segment, str]]) -> bool:
+        if r.record_id not in current:
             return True
-        return (
-            r.generation_scope_end != ch.sequence_end
-            or self._hash_at.get(r.generation_scope_end) != r.source_hash
-            or r.prompt_version != PROMPT_VERSION
-        )
+        segment, digest = current[r.record_id]
+        return r.generation_scope_end != segment.scope_end or r.source_hash != digest or r.prompt_version != PROMPT_VERSION
 
     def _needs(self, existing: DerivedRecord | None) -> bool:
         if existing is None:
@@ -316,18 +324,10 @@ class DerivedBuilder:
         # 이전에 API 없이 만든 레코드는 LLM 요약기로 다시 만들 때 교체한다.
         return existing.status != "verified" and self.summarizer.model != "extractive"
 
-    # -- 단위 생성
-    def _generate(
-        self, task: Task, scope_end: int, context_records: list[DerivedRecord]
-    ) -> tuple[str, str, list[str]]:
+    def _generate(self, task: Task, scope_end: int, allowed: list[Chunk]) -> tuple[str, str, list[str]]:
         firewall.assert_safe(task.evidence, scope_end)
         if self.summarizer.model == "extractive":
             return self.summarizer.summarize(task), "extractive", []
-
-        # 이전 단계 산출물이 인용한 ID도 허용한다(모두 더 이른 범위의 근거).
-        allowed = list(task.evidence)
-        for rec in context_records:
-            allowed += [self._raw[i] for i in rec.evidence_chunk_ids if i in self._raw]
         feedback: str | None = None
         issues: list[str] = []
         for _ in range(2):
@@ -343,36 +343,18 @@ class DerivedBuilder:
             feedback = "; ".join(issues)
         return ExtractiveSummarizer().summarize(task), "fallback", issues
 
-    def _record(
-        self,
-        kind: str,
-        chapter,
-        text: str,
-        status: str,
-        issues: list[str],
-        evidence: list[Chunk],
-        sequence_start: int,
-    ) -> DerivedRecord:
-        cited = [i for i in dict.fromkeys(CITATION.findall(text))]
-        existing = self.store.get(kind, chapter.book_number, chapter.chapter_number)
-        scope_end = chapter.sequence_end
-        return DerivedRecord(
-            record_id=existing.record_id if existing else self.store.next_id(kind),
-            kind=kind,
-            book_number=chapter.book_number,
-            chapter_number=chapter.chapter_number,
-            sequence_start=sequence_start,
-            sequence_end=scope_end,
-            text=text,
-            evidence_chunk_ids=cited or [c.chunk_id for c in evidence],
-            generation_scope_end=scope_end,
-            source_hash=self._hash_at[scope_end],
-            model=self.summarizer.model if status != "fallback" else f"{self.summarizer.model}->extractive",
-            prompt_version=PROMPT_VERSION,
-            status=status,
-            created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            issues=issues,
-        )
+    def pending(self) -> list[tuple[Segment, list[Chunk]]]:
+        """새로 만들어야 할 구간과 그 입력 (dry-run 어림용). 오래된 레코드도 다시 만들 대상으로 센다."""
+        out = []
+        for segment in self.segments:
+            evidence = self.inputs(segment)
+            existing = self.store.get(segment.record_id)
+            digest = self.source_hash(segment, evidence)
+            if existing is not None and self._is_stale(existing, {segment.record_id: (segment, digest)}):
+                existing = None
+            if evidence and self._needs(existing):
+                out.append((segment, evidence))
+        return out
 
     def run(
         self,
@@ -380,60 +362,53 @@ class DerivedBuilder:
         progress: Callable[[str], None] | None = None,
     ) -> BuildReport:
         report = BuildReport()
+        current = {s.record_id: (s, self.source_hash(s, self.inputs(s))) for s in self.segments}
         for r in list(self.store.records):
-            if self._is_stale(r):
+            if self._is_stale(r, current):
                 self.store.remove(r)
                 report.dropped_stale += 1
 
-        series_id = self.corpus.series_id
-
-        def commit(rec: DerivedRecord) -> None:
-            self.store.put(rec)
-            report.created += 1
-            report.by_status[rec.status] = report.by_status.get(rec.status, 0) + 1
-            if on_record:
-                on_record(rec)
-
-        for chapter in self.corpus.chapters:
-            scope_end = chapter.sequence_end
-            in_chapter = [
-                c for c in self.chunks if chapter.sequence_start <= c.sequence_start and c.sequence_end <= scope_end
-            ]
+        previous: DerivedRecord | None = None
+        for segment in self.segments:
+            evidence = self.inputs(segment)
+            existing = self.store.get(segment.record_id)
+            if not evidence or not self._needs(existing):
+                report.skipped += bool(existing)
+                previous = existing or previous
+                continue
             if progress:
-                progress(f"{chapter.label} 처리 중")
-
-            # 1) 장 요약
-            existing = self.store.get(CHAPTER, chapter.book_number, chapter.chapter_number)
-            if self._needs(existing):
-                prior = [
-                    r
-                    for r in self.store.records
-                    if r.kind == CHAPTER and r.generation_scope_end < chapter.sequence_start
-                ][-self.context_chapters :]
-                task = Task(CHAPTER, chapter.label, in_chapter, [r.text for r in prior])
-                text, status, issues = self._generate(task, scope_end, prior)
-                commit(self._record(CHAPTER, chapter, text, status, issues, in_chapter, chapter.sequence_start))
-            else:
-                report.skipped += 1
-
-            # 2) 권 요약: 그 권의 마지막 장을 처리한 직후, 장 요약들만을 입력으로 만든다(계층적 요약).
-            last_of_book = self.corpus.chapters_of(chapter.book_number)[-1]
-            if chapter == last_of_book:
-                existing = self.store.get(BOOK, chapter.book_number, chapter.chapter_number)
-                if self._needs(existing):
-                    parts = [
-                        r
-                        for r in self.store.records
-                        if r.kind == CHAPTER and r.book_number == chapter.book_number
-                    ]
-                    evidence = [r.as_chunk(series_id) for r in parts]
-                    task = Task(BOOK, f"{chapter.book_number}권 전체", evidence)
-                    # 입력은 이미 검증된 장 요약뿐이므로, 인용 가능한 ID는 그 장 요약 ID다.
-                    text, status, issues = self._generate(task, scope_end, [])
-                    start = self.corpus.chapters_of(chapter.book_number)[0].sequence_start
-                    commit(self._record(BOOK, chapter, text, status, issues, evidence, start))
-                else:
-                    report.skipped += 1
+                progress(f"{segment.label} 구간 요약 중")
+            context = [previous.text] if previous else []
+            # 앞 구간 요약도 같은 범위 이전의 근거이므로 인용을 허용한다(안의 S 인용은 verifier가 중첩 인용으로 받는다).
+            allowed = evidence + ([previous.as_chunk(self.corpus.series_id)] if previous else [])
+            task = Task(segment.label, evidence, context)
+            text, status, issues = self._generate(task, segment.scope_end, allowed)
+            cited = list(dict.fromkeys(CITATION.findall(text)))
+            last = segment.chapters[-1]
+            record = DerivedRecord(
+                record_id=segment.record_id,
+                kind=SEGMENT,
+                label=segment.label,
+                book_number=last.book_number,
+                chapter_number=last.chapter_number,
+                sequence_start=segment.chapters[0].sequence_start,
+                sequence_end=segment.scope_end,
+                text=text,
+                evidence_chunk_ids=cited or [c.chunk_id for c in evidence],
+                generation_scope_end=segment.scope_end,
+                source_hash=current[segment.record_id][1],
+                model=self.summarizer.model if status != "fallback" else f"{self.summarizer.model}->extractive",
+                prompt_version=PROMPT_VERSION,
+                status=status,
+                created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                issues=issues,
+            )
+            self.store.put(record)
+            report.created += 1
+            report.by_status[status] = report.by_status.get(status, 0) + 1
+            if on_record:
+                on_record(record)
+            previous = record
         return report
 
 
@@ -441,33 +416,30 @@ class DerivedBuilder:
 
 
 class DerivedIndex:
-    """진행도 이하의 파생 레코드만 돌려주는 조회기. 반환값은 모두 firewall을 통과하는 Chunk다."""
+    """진행도 이하의 요약만 돌려주는 조회기. 반환값은 모두 firewall을 통과하는 Chunk다."""
 
-    def __init__(self, series_id: str, records: list[DerivedRecord]):
+    def __init__(self, series_id: str, records: list[DerivedRecord], chapter_chunks: list[Chunk] | None = None):
         self.series_id = series_id
         self._records = sorted(records, key=lambda r: r.generation_scope_end)
+        self._chapters = sorted(chapter_chunks or [], key=lambda c: c.sequence_end)
 
     def __bool__(self) -> bool:
-        return bool(self._records)
-
-    def _allowed(self, cutoff: int, kind: str) -> list[DerivedRecord]:
-        return [r for r in self._records if r.kind == kind and r.generation_scope_end <= cutoff]
+        return bool(self._records or self._chapters)
 
     def chapter_summaries(self, cutoff: int) -> list[Chunk]:
-        return [r.as_chunk(self.series_id) for r in self._allowed(cutoff, CHAPTER)]
+        return [c for c in self._chapters if c.sequence_end <= cutoff]
 
-    def summary_context(self, cutoff: int, max_items: int = 24) -> list[Chunk]:
-        """줄거리 요약용 근거. 장 요약이 많아지면 완료된 권은 권 요약으로 대체한다."""
-        chapters = self._allowed(cutoff, CHAPTER)
-        if len(chapters) <= max_items:
-            return [r.as_chunk(self.series_id) for r in chapters]
-        books = self._allowed(cutoff, BOOK)
-        covered = {b.book_number for b in books}
-        merged = sorted(
-            books + [c for c in chapters if c.book_number not in covered],
-            key=lambda r: (r.book_number, r.chapter_number, r.kind != BOOK),
-        )
-        return [r.as_chunk(self.series_id) for r in merged]
+    def segment_summaries(self, cutoff: int) -> list[Chunk]:
+        return [r.as_chunk(self.series_id) for r in self._records if r.generation_scope_end <= cutoff]
+
+    def summary_context(self, cutoff: int, max_items: int = config.SUMMARY_MAX_CHAPTERS) -> list[Chunk]:
+        """줄거리 요약용 근거. 장 요약이 `max_items`개보다 많으면 끝난 구간은 구간 요약으로 바꾼다."""
+        chapters = self.chapter_summaries(cutoff)
+        segments = self.segment_summaries(cutoff)
+        if len(chapters) <= max_items or not segments:
+            return chapters
+        covered = segments[-1].sequence_end
+        return segments + [c for c in chapters if c.sequence_start > covered]
 
 
 def build_in_memory(
@@ -475,8 +447,10 @@ def build_in_memory(
     chunks: list[Chunk],
     characters: CharacterDict,
     cache_path: str | Path | None = None,
+    segment_chapters: int = config.SEGMENT_CHAPTERS,
 ) -> DerivedIndex:
-    """캐시(있으면)를 읽고, 비어 있는 부분은 API 없이 추출식으로 채워 메모리에서 쓴다. 파일은 쓰지 않는다."""
+    """캐시(있으면)를 읽고, 비어 있는 구간은 API 없이 추출식으로 채워 메모리에서 쓴다. 파일은 쓰지 않는다."""
     store = SummaryStore.load(cache_path)
-    DerivedBuilder(corpus, chunks, characters, ExtractiveSummarizer(), store).run()
-    return DerivedIndex(corpus.series_id, store.records)
+    builder = DerivedBuilder(corpus, chunks, characters, ExtractiveSummarizer(), store, segment_chapters)
+    builder.run()
+    return DerivedIndex(corpus.series_id, store.records, builder.chapter_chunks)

@@ -72,6 +72,24 @@ INTENT_MIN_SIM = 0.4
 # 지지 않게 한다(2026-12-01 leave-one-out: 선형 102/125 → 8제곱 105/125, 사용자 결정).
 INTENT_VOTE_POWER = 8
 
+# 유형별 근거 상한 (CLAUDE.md §5.3 초깃값). 원문 문단은 근거로 줄 때 같은 장 안 앞뒤 CONTEXT_WINDOW문단을 붙인다.
+CONTEXT_WINDOW = 1
+EVIDENCE_LIMITS = {
+    "fact_rrf": 6,  # FACT: dense+bm25 RRF 상위
+    "detail_dict": 8,  # CHAR_DETAIL: 사전 후보(질문 유사도 순) 상위 N
+    "detail_rrf": 4,  # CHAR_DETAIL: ∪ RRF 상위 M
+    "activity_dict": 6,  # CHAR_ACTIVITY: 노트 전부 + 사전 후보 상위 N
+    # CHAR_ACTIVITY: + RRF 상위. 성격·나이 같은 속성 질문이 activity로 잘못 분류돼도 답할 수 있게(2026-12-01 사용자 결정).
+    "activity_rrf": 3,
+    "relation_dict": 12,  # RELATION: 공동 등장 문단 상위 N
+    "relation_rrf": 3,  # RELATION: + RRF 상위 (공동 등장 문단이 없거나 적을 때의 보충)
+    "first_rrf": 2,  # FIRST: 첫 등장 문단 ±1 + RRF 상위
+    "summary_recent": 2,  # SUMMARY: 요약 + 최근 원문
+}
+# 줄거리 요약: 장 요약이 이보다 많으면 끝난 10장 구간은 구간 요약(G)으로 바꾼다.
+SEGMENT_CHAPTERS = 10
+SUMMARY_MAX_CHAPTERS = 24
+
 # 100만 토큰당 달러 단가. 최신 가격표를 보고 직접 채운다(값을 지어내지 않는다).
 # None이면 --dry-run이 토큰 수만 보여 주고 비용은 "단가 미입력"으로 표시한다.
 PRICES_USD_PER_MTOK: dict[str, dict[str, float | None]] = {

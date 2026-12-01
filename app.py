@@ -18,9 +18,8 @@ from spoiler_rag.config import (
 )
 from spoiler_rag.index import DenseSource
 from spoiler_rag.llm import DEFAULT_MODEL, try_create_claude
-from spoiler_rag.models import Turn
-from spoiler_rag.pipeline import Answer, SpoilerSafeRAG
-from spoiler_rag.retriever import CHANNEL_LABELS
+from spoiler_rag.models import CHANNEL_LABELS, Turn
+from spoiler_rag.answer import Answer, SpoilerSafeRAG
 from spoiler_rag.router import LABELS
 from spoiler_rag.store import ProgressStore
 from spoiler_rag.usage import UsageLogger
@@ -59,7 +58,7 @@ def load_rag() -> SpoilerSafeRAG:
 
 @st.cache_resource
 def load_generator():
-    return try_create_claude(DEFAULT_MODEL)
+    return try_create_claude(DEFAULT_MODEL, usage=UsageLogger(USAGE_LOG_PATH))
 
 
 rag = load_rag()
@@ -172,9 +171,12 @@ def render_answer(answer: Answer) -> None:
         # 앱 시작 때부터 꺼져 있으면 사이드바에 이미 적혀 있으므로, 질문 중에 실패한 경우만 표시한다.
         st.caption(f"⚠️ {answer.retrieval_note}")
     if answer.evidence:
-        with st.expander("근거 문단 보기"):
+        # 검색 정보: 근거마다 위치, 가져온 채널, (인물 사전이면) mention type. 화면 정리는 단계 6.
+        with st.expander("근거 보기"):
             for c in answer.evidence:
-                st.markdown(f"**{c.location_label}** `{c.chunk_id}`")
+                via = " · ".join(CHANNEL_LABELS.get(ch, ch) for ch in c.channels)
+                types = f" ({', '.join(c.mention_types)})" if c.mention_types else ""
+                st.markdown(f"**{c.location_label}** `{c.chunk_id}` · {via}{types}")
                 st.write(c.text)
 
 
