@@ -11,6 +11,11 @@
     B  A + 사전 (name)
     C  B + pronoun·description (기본값)
     D  C + omitted
+    E  C와 같은 사전·같은 예산, 순서만 RRF 먼저: dense+BM25 RRF가 사전 몫(N)을 먼저 채우고, 사전 후보는 그 안에 없는
+       문단만 RRF 몫(M)만큼 보충한다(예: 인물 세부 C = 사전 8 + RRF 4 → E = RRF 8 + 사전 4). 평가용 비교 구성이고
+       config 기본값·답변 파이프라인은 바꾸지 않는다. 첫 등장(FIRST)·사실(FACT)은 맞바꿀 사전 몫이 없어 C와 같다.
+       C는 사전 몫과 RRF 몫이 겹친 문단을 하나로 합쳐 예산을 다 못 쓰므로, E는 문단을 더 받는다. 순서만의 효과는
+       E를 문항마다 C와 같은 원문 문단 수로 자른 'E='로 본다(시나리오별 표).
 
 단계별 지표:
     후보   사전 후보 집합(확장 전)의 gold recall과 후보 문단 수 (A는 없음)
@@ -45,7 +50,16 @@ CONFIGS = {
     "B": ("name",),
     "C": ("name", "pronoun", "description"),
     "D": ("name", "pronoun", "description", "omitted"),
+    "E": ("name", "pronoun", "description"),  # C와 같은 사전, RRF 먼저 (gather_rrf_first)
 }
+
+# 구성 E: 유형별 (사전 몫, RRF 몫) 한도 이름. E에서는 RRF가 앞의 한도, 사전이 뒤의 한도를 쓴다.
+RRF_FIRST_SHARES = {
+    QueryType.CHAR_DETAIL: ("detail_dict", "detail_rrf"),
+    QueryType.CHAR_ACTIVITY: ("activity_dict", "activity_rrf"),
+    QueryType.RELATION: ("relation_dict", "relation_rrf"),
+}
+SCENARIOS = {"S3": "장면", "S4": "행적", "S5": "관계", "S6": "첫 만남"}
 
 
 def load_questions(path: Path = QUESTIONS_PATH) -> tuple[str, list[dict]]:
@@ -100,6 +114,25 @@ def candidate_seqs(rag: SpoilerSafeRAG, qtype: QueryType, ids: list[str], cutoff
     return chars.paragraphs_of(ids, cutoff)
 
 
+def gather_rrf_first(rag: SpoilerSafeRAG, question: str, cutoff: int, route) -> list[Chunk]:
+    """구성 E의 원문 근거(관련도 순): RRF 상위 N → 그 안에 없는 사전 후보 상위 M. 인물·boost는 `gather`와 같게."""
+    shares = RRF_FIRST_SHARES.get(route.qtype)
+    if shares is None or not route.character_ids:
+        return rag.gather(question, cutoff, route)
+    lim = config.EVIDENCE_LIMITS
+    n_rrf, n_dict = lim[shares[0]], lim[shares[1]]
+    ids, boost, together = route.character_ids, route.character_ids, False
+    if route.qtype is QueryType.CHAR_ACTIVITY:
+        ids = ids[:1]
+    elif route.qtype is QueryType.RELATION:
+        ids, boost, together = ids[:2], ids[:2], True
+    r = rag.retriever
+    first = r.hybrid(question, cutoff, n_rrf, boost_characters=boost)
+    seen = {c.chunk_id for c in first}
+    extra = [c for c in r.by_dict(ids, question, cutoff, n_rrf + n_dict, together=together) if c.chunk_id not in seen]
+    return first + extra[:n_dict]
+
+
 def evaluate(dense: bool = False, questions: list[dict] | None = None) -> dict:
     if questions is None:
         _, questions = load_questions()
@@ -135,16 +168,29 @@ def evaluate(dense: bool = False, questions: list[dict] | None = None) -> dict:
                 if name == "A":
                     cands: list[int] = []
                     evidence = rag.retriever.hybrid(q["question"], cutoff, paragraph_budget(route.qtype))
+                elif name == "E":
+                    cands = candidate_seqs(rag, route.qtype, route.character_ids, cutoff)
+                    evidence = gather_rrf_first(rag, q["question"], cutoff, route)
                 else:
                     cands = candidate_seqs(rag, route.qtype, route.character_ids, cutoff)
                     evidence = rag.gather(q["question"], cutoff, route)
                 ranked = seqs_of(evidence)
+                if name == "C":
+                    c_count = len(ranked)
+                elif name == "E":  # E= : C와 같은 문단 수로 자른 E (순서만의 효과)
+                    cut = [c for c in evidence if c.content_type == RAW][:c_count]
+                    m_cov, m_mrr = metrics(gold, seqs_of(cut))
+                    m_inputs = expand(rag, cut, cutoff, saved_window)
+                    row["e_matched"] = {
+                        "evidence_n": len(cut), "coverage": m_cov, "mrr": m_mrr,
+                        "input": len(m_inputs), "input_coverage": len(gold & set(m_inputs)) / len(gold),
+                    }
                 cov, mrr = metrics(gold, ranked)
                 inputs = expand(rag, evidence, cutoff, saved_window)
                 row["configs"][name] = {
                     "candidates": len(cands),
                     "candidate_recall": len(gold & set(cands)) / len(gold) if name != "A" else None,
-                    "evidence": ranked, "coverage": cov, "mrr": mrr,
+                    "evidence": ranked, "evidence_n": len(ranked), "coverage": cov, "mrr": mrr,
                     "input": len(inputs), "input_coverage": len(gold & set(inputs)) / len(gold),
                 }
             rows.append(row)
@@ -163,8 +209,29 @@ def evaluate(dense: bool = False, questions: list[dict] | None = None) -> dict:
             "mrr": round(sum(c["mrr"] for c in cs) / n, 3),
             "input_coverage": round(sum(c["input_coverage"] for c in cs) / n, 3),
             "input": round(sum(c["input"] for c in cs) / n, 1),
+            "evidence_n": round(sum(c["evidence_n"] for c in cs) / n, 1),
         }
+    summary["by_scenario"] = by_scenario(rows, ("C", "E", "E="))
+    summary["by_scenario"]["전체"] = by_scenario([{**r, "scenario": "전체"} for r in rows], ("C", "E", "E="), ("전체",))["전체"]
     return {"summary": summary, "results": rows}
+
+
+def by_scenario(rows: list[dict], names: tuple[str, ...], scenarios=tuple(SCENARIOS)) -> dict:
+    """시나리오(S3 장면 / S4 행적 / S5 관계 / S6 첫 만남)별 평균. 문항 수와 유형 분포도 적는다."""
+    out = {}
+    for sc in scenarios:
+        sub = [r for r in rows if r["scenario"] == sc]
+        if not sub:
+            continue
+        n = len(sub)
+        types: dict[str, int] = {}
+        for r in sub:
+            types[r["query_type"]] = types.get(r["query_type"], 0) + 1
+        out[sc] = {"n": n, "types": types}
+        for name in names:
+            cs = [r["e_matched"] if name == "E=" else r["configs"][name] for r in sub]
+            out[sc][name] = {k: round(sum(c[k] for c in cs) / n, 3) for k in ("coverage", "mrr", "input_coverage", "evidence_n", "input")}
+    return out
 
 
 def markdown_report(report: dict, mode: str) -> str:
@@ -174,7 +241,25 @@ def markdown_report(report: dict, mode: str) -> str:
     for name, c in s["configs"].items():
         rec = "-" if c["candidate_recall"] is None else f"{c['candidate_recall']:.3f}"
         lines.append(f"| {name} | {rec} | {c['candidates']} | {c['coverage']:.3f} | {c['mrr']:.3f} | {c['input_coverage']:.3f} | {c['input']} |")
-    lines += ["", "## 문항별 근거 coverage", "", "| ID | 장 | 질문 | 유형 | gold (사전 type) | A | B | C | D |", "|---|---|---|---|---|---|---|---|---|"]
+    lines += [
+        "", "## C(사전 먼저, 기본값) vs E(RRF 먼저) — 시나리오별", "",
+        "같은 사전·같은 원문 예산(한도). E는 RRF가 사전 몫을 먼저 채우고 사전 후보는 그 안에 없는 문단만 보충한다. "
+        "C는 두 몫이 겹친 문단을 하나로 합쳐 예산을 다 못 쓰므로 E가 문단을 더 받는다 → 순서만의 효과는 E=(문항마다 C와 같은 문단 수로 자른 E)로 본다. "
+        "첫 등장(first)으로 분류된 문항은 맞바꿀 사전 몫이 없어 셋이 같다.", "",
+        "| 시나리오 | 문항 (유형) | 근거 coverage C / E / E= | MRR C / E / E= | 입력 coverage C / E / E= | 근거 문단 수 C / E |",
+        "|---|---|---|---|---|---|",
+    ]
+    for sc, v in s.get("by_scenario", {}).items():
+        c, e, m = v["C"], v["E"], v["E="]
+        label = f"{sc} {SCENARIOS[sc]}" if sc in SCENARIOS else sc
+        types = ", ".join(f"{t} {k}" for t, k in v["types"].items())
+        lines.append(
+            f"| {label} | {v['n']} ({types}) | {c['coverage']:.3f} / {e['coverage']:.3f} / {m['coverage']:.3f} "
+            f"| {c['mrr']:.3f} / {e['mrr']:.3f} / {m['mrr']:.3f} "
+            f"| {c['input_coverage']:.3f} / {e['input_coverage']:.3f} / {m['input_coverage']:.3f} | {c['evidence_n']:.1f} / {e['evidence_n']:.1f} |"
+        )
+    head = " | ".join(CONFIGS)
+    lines += ["", "## 문항별 근거 coverage", "", f"| ID | 장 | 질문 | 유형 | gold (사전 type) | {head} |", "|---|---|---|---|---|" + "---|" * len(CONFIGS)]
     for r in report["results"]:
         gold = ", ".join(f"{s}({'/'.join(t) or '-'})" for s, t in r["gold_types"].items())
         cells = " | ".join(f"{r['configs'][n]['coverage']:.2f}" for n in CONFIGS)

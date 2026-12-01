@@ -53,12 +53,34 @@ def test_coverage_configs_grow_candidates_and_keep_cutoff():
     c = report["results"][0]["configs"]
     assert c["A"]["candidates"] == 0 and c["A"]["candidate_recall"] is None
     assert c["B"]["candidates"] <= c["C"]["candidates"] <= c["D"]["candidates"]
+    assert c["E"]["candidates"] == c["C"]["candidates"]  # E는 C와 같은 사전, 순서만 다름
+    assert report["results"][0]["e_matched"]["evidence_n"] == c["C"]["evidence_n"]  # E= 는 C와 같은 문단 수
     from spoiler_rag.corpus import load_novel
 
     cutoff = load_novel(eval_coverage.NOVEL, "무정").chapter(1, 60).sequence_end
     assert all(s <= cutoff for cfg in c.values() for s in cfg["evidence"])
     with pytest.raises(ValueError):
         eval_coverage.evaluate(questions=[{**q, "chapter": 40}])  # gold가 읽은 범위 밖
+
+
+def test_config_e_fills_rrf_first_within_same_budget():
+    from spoiler_rag import config
+
+    limits = dict(config.EVIDENCE_LIMITS)
+    rag = eval_coverage.SpoilerSafeRAG.build(
+        eval_coverage.NOVEL, eval_coverage.DERIVED / "characters.json", summaries_path=eval_coverage.DERIVED / "summaries.json"
+    )
+    cutoff = rag.progress_for(1, 100).current_sequence
+    route = rag.router.route("병욱의 아버지는 병욱의 혼사를 어떻게 하려 했어?", cutoff)
+    assert route.qtype is eval_coverage.QueryType.CHAR_DETAIL
+    e = eval_coverage.gather_rrf_first(rag, "병욱의 아버지는 병욱의 혼사를 어떻게 하려 했어?", cutoff, route)
+    n_rrf, n_dict = limits["detail_dict"], limits["detail_rrf"]
+    rrf = rag.retriever.hybrid("병욱의 아버지는 병욱의 혼사를 어떻게 하려 했어?", cutoff, n_rrf, boost_characters=route.character_ids)
+    ids = [c.chunk_id for c in e]
+    assert ids[: len(rrf)] == [c.chunk_id for c in rrf]  # RRF가 먼저
+    assert len(ids) == len(set(ids)) <= n_rrf + n_dict  # 겹침 없이 같은 예산 안
+    assert all(c.sequence_end <= cutoff for c in e)
+    assert config.EVIDENCE_LIMITS == limits  # 기본값은 그대로
 
 
 def test_intent_eval_runs_without_api():
@@ -176,3 +198,11 @@ def test_answer_aggregate_and_report():
     assert "개편 전(v1)과 비교" in text and "색인(사전 준비) 비용" in text
     with pytest.raises(ValueError):  # 판정이 빠지면 집계하지 않는다
         eval_answers.aggregate(results, grading[:2])
+
+
+def test_answer_report_uses_current_gold():
+    q = {"id": "C99", "set": "character", "gold": [10, 20]}
+    r = {"id": "C99", "set": "character", "gold": [10], "gold_found": [], "gold_in_evidence": False, "gold_ratio": "0/1",
+         "evidence": [{"seq": 20, "type": "raw_chunk"}, {"seq": 30, "type": "character_note"}]}
+    (new,) = eval_answers.refresh_gold([r], [q])
+    assert new["gold_in_evidence"] is True and new["gold_ratio"] == "1/2" and new["gold_found"] == [20]

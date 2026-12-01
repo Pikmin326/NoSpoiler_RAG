@@ -191,6 +191,21 @@ def evaluate(questions: list[dict], generator, dense: bool = True, recorder=None
     return {"summary": summary, "results": results}
 
 
+def refresh_gold(results: list[dict], questions: list[dict]) -> list[dict]:
+    """인물 질문의 gold 포함 여부를 현재 eval/coverage_questions.json gold로 다시 판정한다(저장된 근거 seq 기준, API 없음).
+    gold가 바뀌어도 답변을 다시 생성하지 않고 교차표를 맞추기 위해서다."""
+    gold = {q["id"]: q["gold"] for q in questions if q["set"] == "character"}
+    out = []
+    for r in results:
+        if r["id"] in gold:
+            raw = {e["seq"] for e in r["evidence"] if e["type"] == RAW}
+            found = sorted(set(gold[r["id"]]) & raw)
+            r = {**r, "gold": gold[r["id"]], "gold_found": found, "gold_in_evidence": bool(found),
+                 "gold_ratio": f"{len(found)}/{len(gold[r['id']])}"}
+        out.append(r)
+    return out
+
+
 # ------------------------------------------------------------------ 채점표
 
 def grading_rows(results: list[dict]) -> list[dict]:
@@ -350,7 +365,7 @@ def main() -> None:
 
     if args.report:
         report = json.loads(OUTPUT.read_text(encoding="utf-8"))
-        s = aggregate(report["results"], read_grading())
+        s = aggregate(refresh_gold(report["results"], load_questions()), read_grading())
         text = markdown(s, report["summary"])
         REPORT.parent.mkdir(exist_ok=True)
         REPORT.write_text(text, encoding="utf-8")

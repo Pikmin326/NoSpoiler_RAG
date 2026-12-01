@@ -140,12 +140,12 @@ C08,character,100,병욱의 아버지는 병욱의 혼사를 어떻게 하려 �
 - 병욱의 아버지는 병욱이 꽃을 심는 모습을 보고 ""병옥이는 농사하는 집에 시집을 보내야겠군""이라고 농담하듯 말했습니다 [P1072]. 실제로 혼처를 정했다는 내용은 없고, 이 말도 농담에 가깝습니다.
 - 병욱은 영채와 산보하며 ""집에서 자꾸 시집을 가라는구려""라고 말합니다 [P1077]. 집에서 혼인을 재촉하고 있다는 뜻으로 보이지만, 아버지가 구체적으로 어떤 계획을 세웠는지는 나오지 않습니다.
 
-그 밖의 구체적인 혼사 계획이나 아버지의 의도는 현재까지 읽은 범위의 근거로는 확인할 수 없어요.",P1066(context) P1067(dict+context) P1068(dict+dense+bm25+context) P1069(dict+context) P1071(context) P1072(dict) P1073(context) P1075(context) P1076(dense+bm25) P1077(context) P1177(context) P1178(dict+dense+bm25) P1179(context) P1180(dict) P1181(context) P1191(context) P1192(dict) P1193(context) P1198(context) P1199(dict+dense+bm25) P1200(context),아니오 (0/2),부분,검색 실패,"집에서 시집 재촉은 맞음. 핵심인 부친이 재판소 서기(친구 아들)를 사위로 삼으려 한 문단(P1086, 병욱은 '딸'로만 나옴)이 근거에 없음"
+그 밖의 구체적인 혼사 계획이나 아버지의 의도는 현재까지 읽은 범위의 근거로는 확인할 수 없어요.",P1066(context) P1067(dict+context) P1068(dict+dense+bm25+context) P1069(dict+context) P1071(context) P1072(dict) P1073(context) P1075(context) P1076(dense+bm25) P1077(context) P1177(context) P1178(dict+dense+bm25) P1179(context) P1180(dict) P1181(context) P1191(context) P1192(dict) P1193(context) P1198(context) P1199(dict+dense+bm25) P1200(context),예 (1/4),부분,검색 실패,"집에서 시집 재촉은 맞음. 핵심인 부친이 재판소 서기(친구 아들)를 사위로 삼으려 한 문단(P1086, 병욱은 '딸'로만 나옴)이 근거에 없음"
 C09,character,126,병욱은 삼랑진에서 수재민을 위해 무엇을 했어?,char_activity,"병욱은 수재민을 돕기 위해 음악회를 열었습니다.
 
 - 경찰서 서장을 찾아가 수재민을 위한 음악회를 열게 해 달라고 청했고, 허가를 받은 뒤 대합실 무대에서 바이올린을 연주했습니다 [N0577].
 - 세 처녀와 함께 노래를 불렀고, 그 노래에 수재를 겪은 사람들이 눈물을 흘렸습니다 [N0582].
-- 음악회로 모은 돈 팔십여 원을 서장에게 맡겼습니다 [N0582].",N0405(note) N0409(note) N0412(note) N0415(note) N0417(note) P1070(dict+dense+bm25) P1071(context) N0424(note) N0428(note) N0438(note) N0463(note) P1211(context) P1212(dict) P1213(context) P1222(context) P1223(dense+bm25) P1224(context) N0466(note) P1228(context) P1229(dict) P1230(context) N0471(note) N0478(note) N0488(note) P1298(context) P1299(dict) P1300(context) N0494(note) N0499(note) N0515(note) N0520(note) N0524(note) P1408(dict+dense+bm25) P1409(context) N0527(note) N0532(note) N0541(note) N0548(note) N0553(note) N0558(note) N0563(note) P1541(dict) P1542(context) N0570(note) N0577(note) N0582(note) N0588(note) N0593(note) N0604(note),아니오 (0/7),정답,,"서장에게 청해 음악회, 바이올린, 팔십여 원을 서장에게 맡김(P1562~P1594와 일치). gold 원문은 근거에 없고 장별 노트로 답함"
+- 음악회로 모은 돈 팔십여 원을 서장에게 맡겼습니다 [N0582].",N0405(note) N0409(note) N0412(note) N0415(note) N0417(note) P1070(dict+dense+bm25) P1071(context) N0424(note) N0428(note) N0438(note) N0463(note) P1211(context) P1212(dict) P1213(context) P1222(context) P1223(dense+bm25) P1224(context) N0466(note) P1228(context) P1229(dict) P1230(context) N0471(note) N0478(note) N0488(note) P1298(context) P1299(dict) P1300(context) N0494(note) N0499(note) N0515(note) N0520(note) N0524(note) P1408(dict+dense+bm25) P1409(context) N0527(note) N0532(note) N0541(note) N0548(note) N0553(note) N0558(note) N0563(note) P1541(dict) P1542(context) N0570(note) N0577(note) N0582(note) N0588(note) N0593(note) N0604(note),아니오 (0/9),정답,,"서장에게 청해 음악회, 바이올린, 팔십여 원을 서장에게 맡김(P1562~P1594와 일치). gold 원문은 근거에 없고 장별 노트로 답함"
 C10,character,60,지금까지 우선이 한 일 정리해 줘,char_activity,"우선이 1권 53장까지 한 일은 다음과 같습니다.
 
 - **1장**: 형식을 만나 점심과 맥주를 권했고, 형식의 개인교수 상대가 여자라는 것을 알아내 놀리며 축하하고 헤어졌습니다. [N0004]
@@ -205,7 +205,7 @@ C12,character,60,형식이랑 영채 사이에 지금까지 무슨 일 있었어
 
 10. **전보와 자살 우려(1권 57장)**: 형식은 영채가 죽었을까 실망하며, 그녀가 자살할 염려가 있다고 말합니다 [P0530, P0531, P0532].
 
-제가 가진 자료는 1권 57장까지이므로, 그 이후 장면은 여기서 다루지 않았습니다.",P0107(context) P0108(dict) P0109(context) P0123(context) P0124(dense+bm25) P0149(context) P0150(dict+dense+bm25) P0155(dict) P0156(context) P0165(context) P0166(dict) P0167(context) P0170(dict) P0171(context) P0174(context) P0175(dict+dense+bm25) P0176(context) P0295(dict) P0296(context) P0370(context) P0371(dict) P0457(dict) P0458(context) P0502(context) P0503(dict) P0507(dict) P0508(context) P0530(context) P0531(dict) P0532(context),예 (2/19),부분,검색 실패,재회·영채의 과거·평양 수색은 맞음. 핵심 사건인 청량사 구출(37~40장)·형식의 고민(44장)·편지(49~50장) 문단이 근거에 없음(gold 19개 중 2개)
+제가 가진 자료는 1권 57장까지이므로, 그 이후 장면은 여기서 다루지 않았습니다.",P0107(context) P0108(dict) P0109(context) P0123(context) P0124(dense+bm25) P0149(context) P0150(dict+dense+bm25) P0155(dict) P0156(context) P0165(context) P0166(dict) P0167(context) P0170(dict) P0171(context) P0174(context) P0175(dict+dense+bm25) P0176(context) P0295(dict) P0296(context) P0370(context) P0371(dict) P0457(dict) P0458(context) P0502(context) P0503(dict) P0507(dict) P0508(context) P0530(context) P0531(dict) P0532(context),예 (2/20),부분,검색 실패,재회·영채의 과거·평양 수색은 맞음. 핵심 사건인 청량사 구출(37~40장)·형식의 고민(44장)·편지(49~50장) 문단이 근거에 없음(gold 19개 중 2개)
 C13,character,90,형식과 선형은 어떻게 약혼하게 됐어?,first,"현재 읽은 범위의 근거만으로는 약혼이 어떤 과정으로 성립했는지 확인할 수 없어요.
 
 다만 관련된 장면은 있어요.

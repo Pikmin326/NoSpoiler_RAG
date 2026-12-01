@@ -60,6 +60,12 @@ README 최상단에는 구조적 요점만 적고, 상세한 변경 내용은 �
 - `data/derived/<작품>/character_fixes.json`(`characters.apply_fixes`): `splits`(표기·문단으로 mention을 다른/새 인물로 옮김), `unlinks`, `links`(kind=fix). 항목마다 seq·근거 문장 필수, `bind` 때 근거 문장이 그 문단에 있는지 확인. `CharacterDict.load`가 같은 폴더의 파일을 자동 적용하고 `fixes`(FixReport)에 적용 건수·건너뜀·불일치를 남긴다. `answer.load_sources`가 실행 기록(stderr)에 남긴다(화면에는 내지 않음).
 - `scripts/split_report.py`(API 없음): A 이름 없는 인물의 마지막 등장 뒤 N장 안에 처음 나온 인물 중 같은 묘사 낱말 또는 (주인공급을 뺀) 함께 나온 인물이 겹치는 경우, B 같은 호칭으로 끝나는 이름 없는 인물(같은 문단에 나온 적 없고 시기가 가까움), C 서로의 변형이 아닌 이름 표기 무리. `--report`면 `docs/사전_분리의심_<작품>.md`. dict-v1 『무정』에서 A 53·B 19·C 14건, 오류 ①②③④가 모두 목록에 있다.
 
+### coverage gold 추가와 구성 E (2026-12-02)
+- `eval/coverage_questions.json` gold 88 → 93문단(사용자: C08 +1077·1079, C09 +1539·1550, C12 +378). 재평가: 후보 recall B 0.536 · C 0.823 · D 0.913, 근거 coverage A 0.191 · B 0.207 · C 0.257 · D 0.257, 입력 coverage A 0.320 · B 0.323 · C 0.390 · D 0.390. MRR 그대로. C 기준 0점 문항에 C09 추가(이전 기록 누락).
+- `scripts/eval_coverage.py` 구성 E(평가 전용, config·답변 파이프라인 그대로): 같은 사전·한도에서 RRF가 사전 몫을 먼저 채우고 사전 후보는 그 안에 없는 문단만 보충(`gather_rrf_first`, `RRF_FIRST_SHARES`). C는 겹친 문단을 합쳐 한도를 다 못 쓰므로 C와 같은 문단 수로 자른 E=도 계산(`e_matched`). 보고서에 시나리오(S3~S6)별 C / E / E= 표. 결과: 근거 coverage C 0.257 / E 0.250 / E= 0.246, MRR 0.330 / 0.378 / 0.378, 입력 0.390 / 0.416 / 0.408 → 순서는 MRR만 올리고 coverage 향상은 문단 수 덕.
+- `scripts/eval_answers.py --report`가 저장된 근거를 현재 gold로 다시 판정(`refresh_gold`). 교차표 있음 23 / 없음 8 → 24 / 7(C08). 채점표 gold 포함 칸도 갱신(판정은 그대로).
+- 테스트 364개(E 순서·한도·기본값 불변, E= 문단 수, gold 재판정).
+
 ### 답변 정답률 평가 (사용자 승인·채점 확인, 2026-12-02)
 - `scripts/eval_answers.py` 신규: 31문항(일반 16 = 개편 전 보고서와 같은 F1~F12·R1·R2·A1·H1, 인물 15 = coverage 문항), dense+BM25+사전으로 `SpoilerSafeRAG.ask`. 문항마다 유형·의도·근거(ID·seq·채널·mention type)·정답 근거 포함 여부(일반 = expect 용어, 인물 = gold 문단)·응답 시간(전체·생성)·토큰·비용 → `data/logs/eval_answers_llm_dense.json`, 채점표 `eval/answer_grading.csv`(판정이 적힌 표는 `--force` 없이 덮어쓰지 않음). `--dry-run`, `--report` → `docs/평가_답변.md`(세트·유형별, 근거 × 판정 교차표, 실패 원인, v1 비교, 시간·비용, 색인 비용).
 - 실행: dry-run $0.033 → 실제 API 31회(재생성 0), 입력 236,776 / 출력 33,506 토큰, 약 $0.040. 범위 밖 근거 0.
